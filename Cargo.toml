@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/mirage-core", "crates/mirage-sql"]
+members = ["crates/mirage-core", "crates/mirage-sql", "crates/mirage-node"]
 resolver = "3"
 
 [workspace.package]
@@ -16,4 +16,9 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 mirage-core = { path = "crates/mirage-core" }
+mirage-sql = { path = "crates/mirage-sql" }
 sqlparser = "0.64"
+napi = { version = "3", features = ["serde-json"] }
+napi-derive = "3"
+napi-build = "2"
+serde_json = "1"

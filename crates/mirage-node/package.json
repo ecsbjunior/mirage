@@ -1,0 +1,29 @@
+{
+  "name": "mirage",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Banco de dados em memória que imita o PostgreSQL, para testes",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "napi": {
+    "binaryName": "mirage",
+    "targets": [
+      "x86_64-unknown-linux-gnu"
+    ]
+  },
+  "scripts": {
+    "build": "napi build --platform --release --output-dir lib",
+    "build:debug": "napi build --platform --output-dir lib",
+    "test": "node --test \"lib/test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^3.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/index.d.ts"
+  ]
+}
