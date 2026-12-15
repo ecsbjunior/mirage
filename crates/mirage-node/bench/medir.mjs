@@ -9,19 +9,24 @@ export function parametrosPadrao(n) {
 }
 
 /**
- * Coleta as pausas de GC em `gcs` (início e duração em ms). Devolve o observador,
- * que precisa de `parar()` no fim para não vazar.
+ * Coleta as pausas de GC em `gcs` (início e duração em ms). O observador fica conectado
+ * durante todo o processo: `flush()` só puxa os eventos pendentes, e `parar()` desconecta
+ * no fim. Desconectar a cada rodada fazia o GC das rodadas seguintes não ser contado.
  */
 export function observarGc() {
   const gcs = [];
-  const obs = new PerformanceObserver((lista) => {
-    for (const e of lista.getEntries()) gcs.push({ inicio: e.startTime, duracao: e.duration });
-  });
+  const acumular = (lista) => {
+    for (const e of lista) gcs.push({ inicio: e.startTime, duracao: e.duration });
+  };
+  const obs = new PerformanceObserver((lista) => acumular(lista.getEntries()));
   obs.observe({ entryTypes: ['gc'] });
   return {
     gcs,
+    flush() {
+      acumular(obs.takeRecords());
+    },
     parar() {
-      for (const e of obs.takeRecords()) gcs.push({ inicio: e.startTime, duracao: e.duration });
+      acumular(obs.takeRecords());
       obs.disconnect();
     },
   };
@@ -47,7 +52,7 @@ async function rodada(cen, adapter, n, observador) {
     const t0 = performance.now();
     await cen.executar(ctx, n);
     const t1 = performance.now();
-    observador.parar();
+    observador.flush();
     const gcMs = gcNaJanela(observador.gcs, t0, t1);
     observador.gcs.length = 0;
     return { ms: t1 - t0, gcMs };
