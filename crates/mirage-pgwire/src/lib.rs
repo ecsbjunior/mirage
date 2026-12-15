@@ -2,6 +2,8 @@
 //!
 //! Cada conexão aceita ganha uma `Session` própria e compartilha o `Database`.
 
+mod simple;
+
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
@@ -14,6 +16,7 @@ use pgwire::api::auth::{
     ServerParameterProvider, StartupHandler, finish_authentication, protocol_negotiation,
     save_startup_parameters_to_metadata,
 };
+use pgwire::api::query::SimpleQueryHandler;
 use pgwire::api::{
     ClientInfo, PgWireServerHandlers, PidSecretKeyGenerator, RandomPidSecretKeyGenerator,
 };
@@ -24,8 +27,6 @@ use tokio::net::TcpListener;
 /// Estado de uma conexão: banco compartilhado e sessão própria.
 #[derive(Clone)]
 pub struct Connection {
-    // Usado pelas consultas a partir da etapa 5 (Simple Query).
-    #[allow(dead_code)]
     db: Arc<Mutex<Database>>,
     session: Arc<Mutex<Session>>,
 }
@@ -94,6 +95,10 @@ impl StartupHandler for Connection {
 
 impl PgWireServerHandlers for Connection {
     fn startup_handler(&self) -> Arc<impl StartupHandler> {
+        Arc::new(self.clone())
+    }
+
+    fn simple_query_handler(&self) -> Arc<impl SimpleQueryHandler> {
         Arc::new(self.clone())
     }
 }
