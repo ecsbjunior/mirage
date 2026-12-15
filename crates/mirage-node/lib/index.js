@@ -2,6 +2,16 @@
 
 // Ponto de entrada escrito à mão. O loader do napi fica em binding.js (gerado).
 const { Mirage, MirageServer, MirageSession } = require('./binding.js');
+
+// O binding devolve o resultado como texto JSON (mais rápido que montar objetos no napi).
+// Aqui ele vira objeto, então `query` mantém a mesma forma de sempre.
+const parseQuery = (texto) => JSON.parse(texto);
+Mirage.prototype.query = function query(sql, params) {
+  return parseQuery(this.queryJson(sql, params));
+};
+MirageSession.prototype.query = function query(sql, params) {
+  return parseQuery(this.queryJson(sql, params));
+};
 const { criarClienteKnex } = require('./knex.js');
 
 /**

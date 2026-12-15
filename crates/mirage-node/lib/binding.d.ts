@@ -19,8 +19,10 @@ export declare class Mirage {
    * ter um comando só, e `$1`, `$2`... recebem os valores (número, string, booleano ou null).
    *
    * Em caso de erro, lança um `Error` cuja propriedade `code` é o SQLSTATE.
+   * Mesmo resultado de `query`, como texto JSON. O pacote converte no `index.js`; ver
+   * `docs/PLANO-BENCH.md` e a seção de desempenho do README.
    */
-  query(sql: string, params?: Array<any> | undefined | null): any
+  queryJson(sql: string, params?: Array<any> | undefined | null): string
   /** Abre uma sessão nova sobre este banco. Cada sessão tem `search_path` próprio. */
   session(): MirageSession
   /**
@@ -47,7 +49,7 @@ export declare class MirageSession {
    * Igual a `Mirage.query`, mas os `fields` trazem `dataTypeID` e `dataTypeSize`, como
    * o `pg` devolve. É o que o driver em memória do knex precisa.
    */
-  query(sql: string, params?: Array<any> | undefined | null): any
+  queryJson(sql: string, params?: Array<any> | undefined | null): string
 }
 
 /** Opções de `listen`. */

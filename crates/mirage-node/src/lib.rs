@@ -3,6 +3,7 @@
 //! Uma instância tem o banco em memória e uma sessão própria para `query`. `listen` sobe o
 //! protocolo do PostgreSQL sobre esse mesmo banco, com uma sessão por conexão.
 
+use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -10,7 +11,6 @@ use mirage_core::{
     Database, Error, QueryResult, Session, Statement, Value, bind, execute, prepare,
 };
 use napi_derive::napi;
-use serde_json::{Map, Number, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -45,12 +45,14 @@ impl Mirage {
     /// ter um comando só, e `$1`, `$2`... recebem os valores (número, string, booleano ou null).
     ///
     /// Em caso de erro, lança um `Error` cuja propriedade `code` é o SQLSTATE.
+    /// Mesmo resultado de `query`, como texto JSON. O pacote converte no `index.js`; ver
+    /// `docs/PLANO-BENCH.md` e a seção de desempenho do README.
     #[napi]
-    pub fn query(
+    pub fn query_json(
         &self,
         sql: String,
         params: Option<Vec<serde_json::Value>>,
-    ) -> Result<serde_json::Value, napi::Error<String>> {
+    ) -> Result<String, napi::Error<String>> {
         run_query(&self.db, &self.session, &sql, params, false)
     }
 
@@ -95,11 +97,11 @@ impl MirageSession {
     /// Igual a `Mirage.query`, mas os `fields` trazem `dataTypeID` e `dataTypeSize`, como
     /// o `pg` devolve. É o que o driver em memória do knex precisa.
     #[napi]
-    pub fn query(
+    pub fn query_json(
         &self,
         sql: String,
         params: Option<Vec<serde_json::Value>>,
-    ) -> Result<serde_json::Value, napi::Error<String>> {
+    ) -> Result<String, napi::Error<String>> {
         run_query(&self.db, &self.session, &sql, params, true)
     }
 }
@@ -111,7 +113,7 @@ fn run_query(
     sql: &str,
     params: Option<Vec<serde_json::Value>>,
     oids: bool,
-) -> Result<serde_json::Value, napi::Error<String>> {
+) -> Result<String, napi::Error<String>> {
     let mut db = lock(db)?;
     let mut session = lock(session)?;
     let result = match params.filter(|p| !p.is_empty()) {
@@ -119,7 +121,7 @@ fn run_query(
             .map(|results| results.last().cloned().unwrap_or_else(empty_result)),
         Some(values) => run_with_params(&mut db, &mut session, sql, values),
     };
-    Ok(to_json(&result.map_err(to_napi)?, oids))
+    Ok(to_json_text(&result.map_err(to_napi)?, oids))
 }
 
 impl Default for Mirage {
@@ -228,50 +230,83 @@ fn param_value(v: &serde_json::Value) -> mirage_core::Result<Value> {
     })
 }
 
-/// Converte um resultado para JSON. `int8` vai como string (igual ao driver `pg`),
-/// `float8` como número, `bool` como booleano e `NULL` como `null`.
-fn to_json(result: &QueryResult, oids: bool) -> serde_json::Value {
-    let fields: Vec<_> = result
-        .columns
-        .iter()
-        .map(|c| {
-            let mut field = json!({ "name": c.name, "type": c.ty.name() });
-            if oids {
-                let (oid, size) = mirage_pgwire::type_oid(c.ty);
-                field["dataTypeID"] = json!(oid);
-                field["dataTypeSize"] = json!(size);
+/// Escreve o resultado como texto JSON, direto no buffer: sem montar uma árvore intermediária.
+/// `int8` vai como string (igual ao driver `pg`), `float8` como número (`NaN` e infinitos
+/// viram `null`), `bool` como booleano e `NULL` como `null`. Colunas com o mesmo nome: o
+/// último valor vence, como no `JSON.parse` e no objeto que o `query` monta.
+fn to_json_text(result: &QueryResult, oids: bool) -> String {
+    let celulas: usize = result.rows.iter().map(|r| r.len()).sum();
+    let mut out = String::with_capacity(64 + celulas * 24);
+    out.push_str("{\"rows\":[");
+    for (i, row) in result.rows.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('{');
+        for (j, (meta, value)) in result.columns.iter().zip(row).enumerate() {
+            if j > 0 {
+                out.push(',');
             }
-            field
-        })
-        .collect();
-    let rows: Vec<_> = result
-        .rows
-        .iter()
-        .map(|row| {
-            let mut obj = Map::new();
-            for (meta, value) in result.columns.iter().zip(row) {
-                obj.insert(meta.name.clone(), value_json(value));
-            }
-            serde_json::Value::Object(obj)
-        })
-        .collect();
-    json!({
-        "rows": rows,
-        "fields": fields,
-        "rowCount": result.rows.len(),
-        "command": result.command_tag,
-    })
+            push_json_str(&mut out, &meta.name);
+            out.push(':');
+            push_value(&mut out, value);
+        }
+        out.push('}');
+    }
+    out.push_str("],\"fields\":[");
+    for (i, c) in result.columns.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"name\":");
+        push_json_str(&mut out, &c.name);
+        out.push_str(",\"type\":");
+        push_json_str(&mut out, c.ty.name());
+        if oids {
+            let (oid, size) = mirage_pgwire::type_oid(c.ty);
+            let _ = write!(out, ",\"dataTypeID\":{oid},\"dataTypeSize\":{size}");
+        }
+        out.push('}');
+    }
+    let _ = write!(out, "],\"rowCount\":{},\"command\":", result.rows.len());
+    push_json_str(&mut out, &result.command_tag);
+    out.push('}');
+    out
 }
 
-fn value_json(v: &Value) -> serde_json::Value {
-    match v {
-        Value::Null => serde_json::Value::Null,
-        Value::Int4(n) => json!(n),
-        Value::Int8(n) => json!(n.to_string()),
-        Value::Float8(n) => {
-            Number::from_f64(*n).map_or(serde_json::Value::Null, serde_json::Value::Number)
+/// Escreve uma string JSON entre aspas. Escapa o que a especificação exige: aspas, barra
+/// invertida e controles abaixo de U+0020. O resto (inclusive UTF-8) vai direto.
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
         }
-        Value::Text(s) => json!(s),
-        Value::Bool(b) => json!(b),
+    }
+    out.push('"');
+}
+
+/// Escreve um valor de célula como JSON.
+fn push_value(out: &mut String, v: &Value) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Int4(n) => {
+            let _ = write!(out, "{n}");
+        }
+        Value::Int8(n) => push_json_str(out, &n.to_string()),
+        Value::Float8(n) if n.is_finite() => {
+            let _ = write!(out, "{n}");
+        }
+        Value::Float8(_) => out.push_str("null"),
+        Value::Text(s) => push_json_str(out, s),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
     }
 }
