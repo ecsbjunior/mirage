@@ -216,7 +216,7 @@ fn insert(
         return Err(e);
     }
     let n = built.len();
-    target.rows_mut().extend(built);
+    target.append(built);
     Ok(n)
 }
 

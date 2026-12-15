@@ -88,8 +88,9 @@ impl Table {
         &self.rows
     }
 
-    pub(crate) fn rows_mut(&mut self) -> &mut Vec<Vec<Value>> {
-        &mut self.rows
+    /// Acrescenta linhas já validadas, no fim da tabela.
+    pub(crate) fn append(&mut self, rows: Vec<Vec<Value>>) {
+        self.rows.extend(rows);
     }
 }
 
