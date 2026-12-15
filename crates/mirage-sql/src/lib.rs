@@ -136,6 +136,23 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 .iter()
                 .map(column_def)
                 .collect::<Result<Vec<_>>>()?;
+            // Uma chave por tabela: conta as de coluna (inline) e as de tabela.
+            let table_name = table_name(&ct.name)?;
+            let mut chaves = columns.iter().filter(|c| c.primary_key).count();
+            chaves += ct
+                .constraints
+                .iter()
+                .filter(|c| matches!(c, ast::TableConstraint::PrimaryKey(_)))
+                .count();
+            if chaves > 1 {
+                return Err(Error::new(
+                    sqlstate::INVALID_TABLE_DEFINITION,
+                    format!(
+                        "multiple primary keys for table \"{}\" are not allowed",
+                        table_name.name
+                    ),
+                ));
+            }
             for constraint in &ct.constraints {
                 let ast::TableConstraint::PrimaryKey(pk) = constraint else {
                     return unsupported("constraint de tabela (apenas PRIMARY KEY de uma coluna)");
@@ -156,7 +173,7 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 mark_primary_key(col);
             }
             Ok(Statement::CreateTable {
-                name: table_name(&ct.name)?,
+                name: table_name,
                 columns,
                 if_not_exists: ct.if_not_exists,
             })

@@ -22,6 +22,7 @@ pub mod sqlstate {
     pub const PROTOCOL_VIOLATION: &str = "08P01";
     pub const UNDEFINED_PARAMETER: &str = "42P02";
     pub const FEATURE_NOT_SUPPORTED: &str = "0A000";
+    pub const INVALID_TABLE_DEFINITION: &str = "42P16";
 }
 
 /// Erro do mirage: um código SQLSTATE e uma mensagem legível.

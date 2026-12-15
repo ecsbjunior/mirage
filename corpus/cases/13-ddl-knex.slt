@@ -144,3 +144,16 @@ SELECT n FROM i WHERE n IN (2, NULL) ORDER BY n
 query I
 SELECT n FROM i WHERE n NOT IN (2, NULL) ORDER BY n
 ----
+
+# Mais de uma chave primária por tabela: 42P16 (inline, de tabela, ou as duas).
+statement error 42P16
+CREATE TABLE duas_chaves (a int4 PRIMARY KEY, b int4 PRIMARY KEY);
+
+statement error 42P16
+CREATE TABLE duas_chaves2 (a int4 PRIMARY KEY, b int4, PRIMARY KEY (b));
+
+statement error 42P16
+CREATE TABLE duas_chaves3 (a int4, b int4, PRIMARY KEY (a), PRIMARY KEY (b));
+
+statement ok
+CREATE TABLE uma_chave (a int4, b int4, PRIMARY KEY (a));
