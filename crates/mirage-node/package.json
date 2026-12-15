@@ -15,7 +15,8 @@
     "build": "napi build --platform --release --output-dir lib --js binding.js --dts binding.d.ts",
     "build:debug": "napi build --platform --output-dir lib --js binding.js --dts binding.d.ts",
     "test": "node --test \"lib/test/*.test.mjs\"",
-    "test:wire": "node --test \"lib/test/wire/*.test.mjs\""
+    "test:wire": "node --test \"lib/test/wire/*.test.mjs\"",
+    "bench": "npm run build && node bench/run.mjs"
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.0.0",

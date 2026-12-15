@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { verificar, comparaveis, rodarFilho, LIBS, tabela } from './verificar.mjs';
 import { maquina } from './maquina.mjs';
 import { cenarios } from './cenarios.mjs';
+import { gerar } from './relatorio.mjs';
 
 const RAIZ = fileURLToPath(new URL('..', import.meta.url));
 
@@ -33,7 +34,8 @@ export async function executar({ repeticoes = 1, ids, rapido = false, progresso 
   const usar = rapido
     ? comparaveisIds.filter((id) => ['C0', 'C1'].includes(id) || (cenarios.find((c) => c.id === id)?.n ?? 0) <= 1000)
     : comparaveisIds;
-  const parametros = rapido ? RAPIDO : {};
+  // Modo completo: limite de 240 s por cenário e biblioteca, para o C2 unitário em pg-mem não travar a execução.
+  const parametros = rapido ? RAPIDO : { tempoMaxS: 240 };
 
   const tempo = {};
   for (const id of usar) {
@@ -88,12 +90,16 @@ async function principal() {
     rapido: values.rapido,
     progresso: (m) => process.stderr.write(m + '\n'),
   });
-  const saida = resolve(RAIZ, values.saida ?? 'bench/resultados/ultimo.json');
-  await mkdir(dirname(saida), { recursive: true });
-  await writeFile(saida, JSON.stringify(resultado, null, 2));
+  // --saida é o relatório Markdown; o JSON com os dados brutos fica ao lado, com extensão .json.
+  const md = resolve(RAIZ, values.saida ?? 'bench/resultados/ultimo.md');
+  const json = md.replace(/\.md$/, '') + '.json';
+  await mkdir(dirname(md), { recursive: true });
+  await writeFile(json, JSON.stringify(resultado, null, 2));
+  await writeFile(md, gerar(resultado));
   console.log(tabela(resultado.gate));
   console.log(`\ncomparáveis medidos: ${resultado.comparaveis.join(', ') || 'nenhum'}`);
-  console.log(`resultado gravado em ${saida}`);
+  console.log(`relatório: ${md}`);
+  console.log(`dados brutos: ${json}`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
