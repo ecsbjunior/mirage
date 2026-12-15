@@ -136,3 +136,31 @@ fn estendido_update_e_delete_devolvem_linhas_afetadas() {
         .unwrap();
     assert_eq!(apagadas, 1);
 }
+
+#[test]
+fn transacao_por_conexao_isola_e_aborta() {
+    let port = start_server();
+    let mut a = connect_with(port, None);
+    let mut b = connect_with(port, None);
+    a.batch_execute("CREATE TABLE tx_proto (id int4 PRIMARY KEY)")
+        .unwrap();
+    a.batch_execute("BEGIN").unwrap();
+    a.execute("INSERT INTO tx_proto VALUES ($1)", &[&1i32])
+        .unwrap();
+    // A enxerga a própria escrita; B não enxerga até o COMMIT.
+    assert_eq!(a.query("SELECT id FROM tx_proto", &[]).unwrap().len(), 1);
+    assert_eq!(b.query("SELECT id FROM tx_proto", &[]).unwrap().len(), 0);
+    // Erro dentro da transação: a conexão A fica abortada até o fim da transação.
+    assert!(
+        a.execute("INSERT INTO tx_proto VALUES ($1)", &[&1i32])
+            .is_err()
+    );
+    assert!(a.query("SELECT id FROM tx_proto", &[]).is_err());
+    a.batch_execute("ROLLBACK").unwrap();
+    assert_eq!(a.query("SELECT id FROM tx_proto", &[]).unwrap().len(), 0);
+    a.batch_execute("BEGIN").unwrap();
+    a.execute("INSERT INTO tx_proto VALUES ($1)", &[&2i32])
+        .unwrap();
+    a.batch_execute("COMMIT").unwrap();
+    assert_eq!(b.query("SELECT id FROM tx_proto", &[]).unwrap().len(), 1);
+}

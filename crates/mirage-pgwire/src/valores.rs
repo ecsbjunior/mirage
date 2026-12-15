@@ -82,6 +82,14 @@ fn encode_binary(
 
 /// Resposta de um comando. `format_of` diz o formato de cada coluna.
 pub fn to_response(result: QueryResult, format_of: impl Fn(usize) -> FieldFormat) -> Response {
+    // BEGIN, COMMIT e ROLLBACK mudam o estado da transação, que o pgwire usa no
+    // ReadyForQuery (`I`, `T` ou `E`). Por isso não são respostas de execução comum.
+    match result.command_tag.as_str() {
+        "BEGIN" => return Response::TransactionStart(Tag::new("BEGIN")),
+        "COMMIT" => return Response::TransactionEnd(Tag::new("COMMIT")),
+        "ROLLBACK" => return Response::TransactionEnd(Tag::new("ROLLBACK")),
+        _ => {}
+    }
     if result.columns.is_empty() {
         return Response::Execution(execution_tag(&result.command_tag));
     }
