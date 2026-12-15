@@ -1,1 +1,411 @@
 //! Parsing de SQL (dialeto PostgreSQL) e tradução para o plano do `mirage-core`.
+
+use mirage_core::catalog::{Column, TableName};
+use mirage_core::error::sqlstate;
+use mirage_core::plan::{Expr, OrderBy, Select, SelectItem, Statement};
+use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Value};
+use sqlparser::ast::{
+    self as ast, BinaryOperator, ColumnOption, GroupByExpr, LimitClause, ObjectNamePart,
+    OrderByKind, SelectItem as AstSelectItem, SetExpr, TableFactor, TableObject, UnaryOperator,
+};
+use sqlparser::dialect::PostgreSqlDialect;
+use sqlparser::parser::Parser;
+
+/// Faz parsing de um script SQL, traduz cada comando e executa em ordem.
+/// Devolve o resultado de cada comando. Para no primeiro erro.
+pub fn execute(db: &mut Database, sql: &str) -> Result<Vec<QueryResult>> {
+    let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
+        .map_err(|e| Error::new(sqlstate::SYNTAX_ERROR, e.to_string()))?;
+    let mut results = Vec::with_capacity(statements.len());
+    for stmt in statements {
+        let plan = translate(stmt)?;
+        results.push(mirage_core::execute(db, plan)?);
+    }
+    Ok(results)
+}
+
+/// Traduz um comando da AST do sqlparser para o plano do core.
+pub fn translate(stmt: ast::Statement) -> Result<Statement> {
+    use ast::Statement as S;
+    match stmt {
+        S::CreateSchema {
+            schema_name,
+            if_not_exists,
+            or_replace,
+            with,
+            options,
+            default_collate_spec,
+            clone,
+        } => {
+            if or_replace
+                || with.is_some()
+                || options.is_some()
+                || default_collate_spec.is_some()
+                || clone.is_some()
+            {
+                return unsupported("CREATE SCHEMA com opções");
+            }
+            let ast::SchemaName::Simple(name) = schema_name else {
+                return unsupported("CREATE SCHEMA com AUTHORIZATION");
+            };
+            Ok(Statement::CreateSchema {
+                name: single_name(&name)?,
+                if_not_exists,
+            })
+        }
+        S::Drop {
+            object_type,
+            if_exists,
+            names,
+            cascade,
+            restrict: _,
+            purge,
+            temporary,
+            table,
+        } => {
+            if purge || temporary || table.is_some() {
+                return unsupported("DROP com opções específicas de outro dialeto");
+            }
+            if object_type != ast::ObjectType::Schema {
+                return unsupported("DROP de objetos que não são schema");
+            }
+            let [name] = names.as_slice() else {
+                return unsupported("DROP SCHEMA de vários schemas");
+            };
+            Ok(Statement::DropSchema {
+                name: single_name(name)?,
+                if_exists,
+                cascade,
+            })
+        }
+        S::Set(ast::Set::SingleAssignment {
+            scope: None,
+            hivevar: false,
+            variable,
+            values,
+        }) if single_name(&variable)? == "search_path" => {
+            let path = values
+                .iter()
+                .map(|v| match v {
+                    ast::Expr::Identifier(id) => Ok(ident_name(id)),
+                    ast::Expr::Value(vws) => match &vws.value {
+                        ast::Value::SingleQuotedString(s) => Ok(s.clone()),
+                        _ => unsupported("valor em SET search_path"),
+                    },
+                    _ => unsupported("valor em SET search_path"),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Statement::SetSearchPath(path))
+        }
+        S::CreateTable(ct) => {
+            if ct.query.is_some()
+                || !ct.constraints.is_empty()
+                || ct.or_replace
+                || ct.temporary
+                || ct.like.is_some()
+                || ct.clone.is_some()
+                || ct.partition_of.is_some()
+            {
+                return unsupported("CREATE TABLE com constraints ou opções avançadas");
+            }
+            let columns = ct
+                .columns
+                .iter()
+                .map(column_def)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Statement::CreateTable {
+                name: table_name(&ct.name)?,
+                columns,
+                if_not_exists: ct.if_not_exists,
+            })
+        }
+        S::Insert(ins) => {
+            if ins.returning.is_some() || ins.on.is_some() || ins.or.is_some() || ins.replace_into {
+                return unsupported("INSERT com RETURNING ou ON CONFLICT");
+            }
+            let TableObject::TableName(name) = &ins.table else {
+                return unsupported("INSERT em função ou subconsulta de tabela");
+            };
+            let columns = if ins.columns.is_empty() {
+                None
+            } else {
+                Some(
+                    ins.columns
+                        .iter()
+                        .map(single_name)
+                        .collect::<Result<Vec<_>>>()?,
+                )
+            };
+            let source = ins
+                .source
+                .as_ref()
+                .ok_or_else(|| unsupported_err("INSERT sem VALUES"))?;
+            let SetExpr::Values(values) = source.body.as_ref() else {
+                return unsupported("INSERT ... SELECT");
+            };
+            let rows = values
+                .rows
+                .iter()
+                .map(|row| row.content.iter().map(literal).collect::<Result<Vec<_>>>())
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Statement::Insert {
+                table: table_name(name)?,
+                columns,
+                rows,
+            })
+        }
+        S::Query(query) => translate_query(*query),
+        _ => unsupported("comando SQL"),
+    }
+}
+
+fn translate_query(q: ast::Query) -> Result<Statement> {
+    if q.with.is_some() || q.fetch.is_some() || !q.locks.is_empty() || q.for_clause.is_some() {
+        return unsupported("WITH, FETCH, locks ou FOR em SELECT");
+    }
+    let SetExpr::Select(s) = *q.body else {
+        return unsupported("SELECT com UNION, VALUES ou subconsulta");
+    };
+    let select = translate_select(*s)?;
+
+    let order_by = match q.order_by {
+        None => Vec::new(),
+        Some(ob) => match ob.kind {
+            OrderByKind::Expressions(items) => items
+                .into_iter()
+                .map(|item| {
+                    if item.options.nulls_first.is_some() {
+                        return unsupported("NULLS FIRST / NULLS LAST explícito");
+                    }
+                    Ok(OrderBy {
+                        expr: expr(&item.expr)?,
+                        desc: matches!(item.options.sort, Some(ast::OrderBySort::Desc)),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+            OrderByKind::All(_) => return unsupported("ORDER BY ALL"),
+        },
+    };
+
+    let (limit, offset) = match q.limit_clause {
+        None => (None, None),
+        Some(LimitClause::LimitOffset {
+            limit,
+            offset,
+            limit_by,
+        }) => {
+            if !limit_by.is_empty() {
+                return unsupported("LIMIT ... BY");
+            }
+            (
+                limit.as_ref().map(count).transpose()?,
+                offset.as_ref().map(|o| count(&o.value)).transpose()?,
+            )
+        }
+        Some(LimitClause::OffsetCommaLimit { .. }) => {
+            return unsupported("LIMIT com vírgula (use LIMIT ... OFFSET ...)");
+        }
+    };
+
+    Ok(Statement::Select(Select {
+        order_by,
+        limit,
+        offset,
+        ..select
+    }))
+}
+
+fn translate_select(s: ast::Select) -> Result<Select> {
+    let GroupByExpr::Expressions(groups, modifiers) = &s.group_by else {
+        return unsupported("GROUP BY ALL");
+    };
+    if !groups.is_empty()
+        || !modifiers.is_empty()
+        || s.having.is_some()
+        || s.qualify.is_some()
+        || s.distinct.is_some()
+        || s.into.is_some()
+        || !s.lateral_views.is_empty()
+        || !s.named_window.is_empty()
+    {
+        return unsupported("GROUP BY, HAVING, DISTINCT, INTO ou window em SELECT");
+    }
+
+    let from = match s.from.as_slice() {
+        [] => None,
+        [t] if t.joins.is_empty() => match &t.relation {
+            TableFactor::Table {
+                name,
+                alias: None,
+                args: None,
+                with_hints,
+                ..
+            } if with_hints.is_empty() => Some(table_name(name)?),
+            _ => return unsupported("FROM com alias, função ou hints"),
+        },
+        _ => return unsupported("FROM com mais de uma tabela (JOIN)"),
+    };
+
+    let projection = s
+        .projection
+        .iter()
+        .map(|item| match item {
+            AstSelectItem::UnnamedExpr(e) => Ok(SelectItem::Expr {
+                expr: expr(e)?,
+                alias: None,
+            }),
+            AstSelectItem::ExprWithAlias { expr: e, alias } => Ok(SelectItem::Expr {
+                expr: expr(e)?,
+                alias: Some(ident_name(alias)),
+            }),
+            AstSelectItem::Wildcard(_) => Ok(SelectItem::Wildcard),
+            _ => unsupported("item de projeção não suportado"),
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let filter = s.selection.as_ref().map(expr).transpose()?;
+
+    Ok(Select {
+        from,
+        projection,
+        filter,
+        order_by: Vec::new(),
+        limit: None,
+        offset: None,
+    })
+}
+
+fn expr(e: &ast::Expr) -> Result<Expr> {
+    use ast::Expr as E;
+    Ok(match e {
+        E::Identifier(id) => Expr::Column(ident_name(id)),
+        E::Value(_) => Expr::Literal(literal(e)?),
+        E::Nested(inner) => expr(inner)?,
+        E::UnaryOp {
+            op: UnaryOperator::Not,
+            expr: inner,
+        } => Expr::Not(Box::new(expr(inner)?)),
+        E::IsNull(inner) => Expr::IsNull {
+            expr: Box::new(expr(inner)?),
+            negated: false,
+        },
+        E::IsNotNull(inner) => Expr::IsNull {
+            expr: Box::new(expr(inner)?),
+            negated: true,
+        },
+        E::BinaryOp { left, op, right } => {
+            let (l, r) = (Box::new(expr(left)?), Box::new(expr(right)?));
+            let cmp = match op {
+                BinaryOperator::And => return Ok(Expr::And(l, r)),
+                BinaryOperator::Or => return Ok(Expr::Or(l, r)),
+                BinaryOperator::Eq => CmpOp::Eq,
+                BinaryOperator::NotEq => CmpOp::NotEq,
+                BinaryOperator::Lt => CmpOp::Lt,
+                BinaryOperator::LtEq => CmpOp::LtEq,
+                BinaryOperator::Gt => CmpOp::Gt,
+                BinaryOperator::GtEq => CmpOp::GtEq,
+                _ => return unsupported(&format!("operador {op}")),
+            };
+            Expr::Compare {
+                op: cmp,
+                left: l,
+                right: r,
+            }
+        }
+        _ => return unsupported("expressão não suportada"),
+    })
+}
+
+/// Literal SQL (número, texto, booleano ou NULL) como `Value`.
+fn literal(e: &ast::Expr) -> Result<Value> {
+    let ast::Expr::Value(vws) = e else {
+        return unsupported("expressão não literal em VALUES");
+    };
+    Ok(match &vws.value {
+        ast::Value::Null => Value::Null,
+        ast::Value::Boolean(b) => Value::Bool(*b),
+        ast::Value::SingleQuotedString(s) => Value::Text(s.clone()),
+        ast::Value::Number(text, _) => match text.parse::<i64>() {
+            Ok(n) => Value::Int8(n),
+            Err(_) => text
+                .parse::<f64>()
+                .map(Value::Float8)
+                .map_err(|_| unsupported_err(&format!("número inválido: {text}")))?,
+        },
+        _ => return unsupported("tipo de literal"),
+    })
+}
+
+/// Valor de `LIMIT`/`OFFSET`: inteiro não negativo.
+fn count(e: &ast::Expr) -> Result<u64> {
+    match literal(e)? {
+        Value::Int8(n) => u64::try_from(n).map_err(|_| unsupported_err("LIMIT/OFFSET negativo")),
+        _ => unsupported("LIMIT/OFFSET não inteiro"),
+    }
+}
+
+fn column_def(c: &ast::ColumnDef) -> Result<Column> {
+    let ty = data_type(&c.data_type)?;
+    let mut not_null = false;
+    for opt in &c.options {
+        match &opt.option {
+            ColumnOption::NotNull => not_null = true,
+            ColumnOption::Null => not_null = false,
+            _ => return unsupported("constraint de coluna (apenas NOT NULL é suportado)"),
+        }
+    }
+    Ok(Column {
+        name: ident_name(&c.name),
+        ty,
+        not_null,
+    })
+}
+
+fn data_type(t: &ast::DataType) -> Result<DataType> {
+    use ast::DataType as T;
+    Ok(match t {
+        T::Int(_) | T::Int4(_) | T::Integer(_) => DataType::Int4,
+        T::Int8(_) | T::BigInt(_) => DataType::Int8,
+        T::Float8 | T::DoublePrecision => DataType::Float8,
+        T::Text => DataType::Text,
+        T::Bool | T::Boolean => DataType::Bool,
+        _ => return unsupported(&format!("tipo {t}")),
+    })
+}
+
+/// Nome de identificador sem aspas vira minúsculo, como no Postgres.
+fn ident_name(id: &ast::Ident) -> String {
+    if id.quote_style.is_some() {
+        id.value.clone()
+    } else {
+        id.value.to_lowercase()
+    }
+}
+
+fn single_name(name: &ast::ObjectName) -> Result<String> {
+    match name.0.as_slice() {
+        [ObjectNamePart::Identifier(id)] => Ok(ident_name(id)),
+        _ => unsupported("nome qualificado onde se esperava um nome simples"),
+    }
+}
+
+fn table_name(name: &ast::ObjectName) -> Result<TableName> {
+    match name.0.as_slice() {
+        [ObjectNamePart::Identifier(t)] => Ok(TableName::unqualified(ident_name(t))),
+        [ObjectNamePart::Identifier(s), ObjectNamePart::Identifier(t)] => {
+            Ok(TableName::qualified(ident_name(s), ident_name(t)))
+        }
+        _ => unsupported("nome de tabela com mais de dois níveis"),
+    }
+}
+
+fn unsupported_err(what: &str) -> Error {
+    Error::new(
+        sqlstate::FEATURE_NOT_SUPPORTED,
+        format!("feature not supported: {what}"),
+    )
+}
+
+fn unsupported<T>(what: &str) -> Result<T> {
+    Err(unsupported_err(what))
+}
