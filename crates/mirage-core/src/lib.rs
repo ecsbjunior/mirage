@@ -5,6 +5,7 @@
 pub mod catalog;
 pub mod error;
 pub mod exec;
+pub mod index;
 pub mod plan;
 pub mod prepare;
 pub mod session;

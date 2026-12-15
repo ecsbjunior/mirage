@@ -1,7 +1,9 @@
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use crate::catalog::{Column, Database, Table, TableName};
 use crate::error::{Error, Result, sqlstate};
+use crate::index::IndexKey;
 use crate::plan::{
     CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement,
     for_each_expr_mut, visit_mut,
@@ -192,16 +194,21 @@ fn insert(
     // Como no Postgres, o contador de `serial` avança mesmo quando o INSERT falha.
     let mut serials: Vec<Option<i64>> = table.columns.iter().map(|c| c.serial_next).collect();
     let mut built: Vec<Vec<Value>> = Vec::with_capacity(rows.len());
+    // Chaves já aceitas neste mesmo comando, ainda fora do índice.
+    let mut pendentes: HashSet<IndexKey> = HashSet::new();
     let mut failure = None;
     for values in rows {
         match build_row(table, &targets, values, &mut serials) {
-            Ok(row) => {
-                if let Err(e) = check_primary_keys(table, &built, &row) {
+            Ok(row) => match check_primary_key(table, &pendentes, &row) {
+                Ok(key) => {
+                    pendentes.extend(key);
+                    built.push(row);
+                }
+                Err(e) => {
                     failure = Some(e);
                     break;
                 }
-                built.push(row);
-            }
+            },
             Err(e) => {
                 failure = Some(e);
                 break;
@@ -317,29 +324,30 @@ fn build_row(
     Ok(row)
 }
 
-/// Chave primária: valor já existente na tabela ou em uma linha anterior do mesmo INSERT.
-fn check_primary_keys(table: &Table, pending: &[Vec<Value>], row: &[Value]) -> Result<()> {
-    for (i, col) in table.columns.iter().enumerate() {
-        if !col.primary_key {
-            continue;
-        }
-        let key = &row[i];
-        let taken = table
-            .rows()
-            .iter()
-            .chain(pending.iter())
-            .any(|other| &other[i] == key);
-        if taken {
-            return Err(Error::new(
-                sqlstate::UNIQUE_VIOLATION,
-                format!(
-                    "duplicate key value violates unique constraint \"{}_pkey\"",
-                    table.name
-                ),
-            ));
-        }
+/// Chave primária: a chave da linha, se a tabela tem chave. Falha se ela já existe na tabela
+/// ou entre as linhas anteriores do mesmo INSERT (`pending`).
+fn check_primary_key(
+    table: &Table,
+    pending: &HashSet<IndexKey>,
+    row: &[Value],
+) -> Result<Option<IndexKey>> {
+    let Some(col) = table.pk_column() else {
+        return Ok(None);
+    };
+    // A coluna de chave é NOT NULL, então a chave existe sempre.
+    let Some(key) = IndexKey::stored(&row[col]) else {
+        return Ok(None);
+    };
+    if table.pk_lookup(&key).is_some() || pending.contains(&key) {
+        return Err(Error::new(
+            sqlstate::UNIQUE_VIOLATION,
+            format!(
+                "duplicate key value violates unique constraint \"{}_pkey\"",
+                table.name
+            ),
+        ));
     }
-    Ok(())
+    Ok(Some(key))
 }
 
 fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<QueryResult> {

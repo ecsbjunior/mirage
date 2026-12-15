@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::error::{Error, Result, sqlstate};
+use crate::index::{IndexKey, PkIndex};
 use crate::types::{DataType, Value};
 
 /// Nome de tabela, opcionalmente qualificado por schema. Já normalizado pelo chamador.
@@ -69,14 +70,18 @@ pub struct Table {
     pub name: String,
     pub columns: Vec<Column>,
     rows: Vec<Vec<Value>>,
+    /// Índice da chave primária, quando a tabela tem uma. Aponta para posições em `rows`.
+    pk: Option<PkIndex>,
 }
 
 impl Table {
     fn new(name: String, columns: Vec<Column>) -> Self {
+        let pk = columns.iter().position(|c| c.primary_key).map(PkIndex::new);
         Self {
             name,
             columns,
             rows: Vec::new(),
+            pk,
         }
     }
 
@@ -88,9 +93,32 @@ impl Table {
         &self.rows
     }
 
-    /// Acrescenta linhas já validadas, no fim da tabela.
+    /// Posição da linha com esta chave primária, se a tabela tem chave e ela existe.
+    pub fn pk_lookup(&self, key: &IndexKey) -> Option<usize> {
+        self.pk.as_ref()?.get(key)
+    }
+
+    /// Coluna da chave primária, se houver.
+    pub fn pk_column(&self) -> Option<usize> {
+        self.pk.as_ref().map(|pk| pk.col)
+    }
+
+    /// Acrescenta linhas já validadas, no fim da tabela, e as indexa.
     pub(crate) fn append(&mut self, rows: Vec<Vec<Value>>) {
-        self.rows.extend(rows);
+        for row in rows {
+            if let Some(pk) = &mut self.pk
+                && let Some(key) = IndexKey::stored(&row[pk.col])
+            {
+                pk.insert(key, self.rows.len());
+            }
+            self.rows.push(row);
+        }
+    }
+
+    /// Chaves do índice, para testar que ele segue as linhas.
+    #[cfg(test)]
+    pub(crate) fn pk_entries(&self) -> std::collections::HashMap<IndexKey, usize> {
+        self.pk.as_ref().map(PkIndex::entries).unwrap_or_default()
     }
 }
 
@@ -277,4 +305,49 @@ fn schema_missing(name: &str) -> Error {
         sqlstate::INVALID_SCHEMA_NAME,
         format!("schema \"{name}\" does not exist"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// Índice esperado, refeito a partir das linhas (o que `rebuild` faria).
+    fn esperado(table: &Table) -> HashMap<IndexKey, usize> {
+        let col = table.pk_column().expect("tabela com chave");
+        table
+            .rows()
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, row)| IndexKey::stored(&row[col]).map(|k| (k, pos)))
+            .collect()
+    }
+
+    #[test]
+    fn indice_da_chave_acompanha_cada_append() {
+        let mut db = Database::new();
+        let mut pk = Column::new("id", DataType::Int4, true);
+        pk.primary_key = true;
+        let cols = vec![pk, Column::new("n", DataType::Text, false)];
+        db.create_table(
+            &TableName::unqualified("t"),
+            cols,
+            false,
+            &["public".into()],
+        )
+        .unwrap();
+        let t = db
+            .table_mut(&TableName::unqualified("t"), &["public".into()])
+            .unwrap();
+
+        t.append(vec![
+            vec![Value::Int4(10), Value::Null],
+            vec![Value::Int4(20), Value::Null],
+        ]);
+        assert_eq!(t.pk_entries(), esperado(t));
+        t.append(vec![vec![Value::Int4(30), Value::Null]]);
+        assert_eq!(t.pk_entries(), esperado(t));
+        assert_eq!(t.pk_lookup(&IndexKey::Int(20)), Some(1));
+        assert_eq!(t.pk_lookup(&IndexKey::Int(99)), None);
+    }
 }

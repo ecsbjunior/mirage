@@ -456,3 +456,171 @@ fn cem_mil_linhas_voltam_em_ordem_de_insercao() {
     assert!(r.rows.windows(2).all(|w| w[0][0] != w[1][0]));
     assert_eq!(r.rows[99_999][0], Value::Int4(99_999));
 }
+
+// ---- Chave primária com índice ----
+
+fn tabela_com_chave(nome: &str, pk: Column, outras: Vec<Column>) -> Statement {
+    let mut columns = vec![pk];
+    columns.extend(outras);
+    Statement::CreateTable {
+        name: TableName::unqualified(nome),
+        columns,
+        if_not_exists: false,
+    }
+}
+
+fn chave_int4() -> Column {
+    Column {
+        primary_key: true,
+        ..Column::new("id", DataType::Int4, true)
+    }
+}
+
+fn inserir(
+    db: &mut Database,
+    s: &mut Session,
+    nome: &str,
+    linhas: Vec<Vec<Value>>,
+) -> Result<(), &'static str> {
+    let rows = linhas
+        .into_iter()
+        .map(|r| r.into_iter().map(Expr::Literal).collect())
+        .collect();
+    let stmt = Statement::Insert {
+        table: TableName::unqualified(nome),
+        columns: None,
+        rows,
+    };
+    execute(db, s, stmt).map(|_| ()).map_err(|e| e.code())
+}
+
+fn contar(db: &mut Database, s: &mut Session, nome: &str) -> usize {
+    execute(
+        db,
+        s,
+        Statement::Select(select_all(TableName::unqualified(nome))),
+    )
+    .unwrap()
+    .rows
+    .len()
+}
+
+#[test]
+fn duplicata_no_mesmo_lote_da_23505_e_nao_grava_nada() {
+    let mut db = Database::new();
+    let mut s = Session::new();
+    execute(
+        &mut db,
+        &mut s,
+        tabela_com_chave("t", chave_int4(), vec![col("n", DataType::Text, false)]),
+    )
+    .unwrap();
+    let lote = vec![
+        vec![Value::Int4(1), text("a")],
+        vec![Value::Int4(2), text("b")],
+        vec![Value::Int4(1), text("c")],
+    ];
+    assert_eq!(inserir(&mut db, &mut s, "t", lote), Err("23505"));
+    assert_eq!(contar(&mut db, &mut s, "t"), 0);
+}
+
+#[test]
+fn duplicata_contra_linha_existente_da_23505() {
+    let mut db = Database::new();
+    let mut s = Session::new();
+    execute(&mut db, &mut s, tabela_com_chave("t", chave_int4(), vec![])).unwrap();
+    inserir(&mut db, &mut s, "t", vec![vec![Value::Int4(1)]]).unwrap();
+    assert_eq!(
+        inserir(&mut db, &mut s, "t", vec![vec![Value::Int4(1)]]),
+        Err("23505")
+    );
+    assert_eq!(contar(&mut db, &mut s, "t"), 1);
+}
+
+#[test]
+fn lote_que_falha_no_meio_nao_deixa_chave_orfa_no_indice() {
+    let mut db = Database::new();
+    let mut s = Session::new();
+    execute(&mut db, &mut s, tabela_com_chave("t", chave_int4(), vec![])).unwrap();
+    // A terceira linha repete a primeira: o lote inteiro falha.
+    let lote = vec![
+        vec![Value::Int4(1)],
+        vec![Value::Int4(2)],
+        vec![Value::Int4(1)],
+    ];
+    assert_eq!(inserir(&mut db, &mut s, "t", lote), Err("23505"));
+    // A chave 2 não pode ter ficado no índice: inseri-la de novo funciona.
+    inserir(
+        &mut db,
+        &mut s,
+        "t",
+        vec![vec![Value::Int4(2)], vec![Value::Int4(1)]],
+    )
+    .unwrap();
+    assert_eq!(contar(&mut db, &mut s, "t"), 2);
+}
+
+#[test]
+fn chave_int8_e_texto_tambem_detectam_duplicata() {
+    let mut db = Database::new();
+    let mut s = Session::new();
+    let int8 = Column {
+        primary_key: true,
+        ..Column::new("id", DataType::Int8, true)
+    };
+    execute(&mut db, &mut s, tabela_com_chave("i", int8, vec![])).unwrap();
+    inserir(&mut db, &mut s, "i", vec![vec![Value::Int8(9_000_000_000)]]).unwrap();
+    assert_eq!(
+        inserir(&mut db, &mut s, "i", vec![vec![Value::Int8(9_000_000_000)]]),
+        Err("23505")
+    );
+
+    let texto = Column {
+        primary_key: true,
+        ..Column::new("codigo", DataType::Text, true)
+    };
+    execute(&mut db, &mut s, tabela_com_chave("x", texto, vec![])).unwrap();
+    inserir(&mut db, &mut s, "x", vec![vec![text("ab")]]).unwrap();
+    assert_eq!(
+        inserir(&mut db, &mut s, "x", vec![vec![text("ab")]]),
+        Err("23505")
+    );
+    inserir(&mut db, &mut s, "x", vec![vec![text("ac")]]).unwrap();
+}
+
+#[test]
+fn chave_serial_avanca_e_detecta_duplicata_manual() {
+    let mut db = Database::new();
+    let mut s = Session::new();
+    let serial = Column {
+        primary_key: true,
+        serial_next: Some(1),
+        ..Column::new("id", DataType::Int4, true)
+    };
+    execute(
+        &mut db,
+        &mut s,
+        tabela_com_chave("s", serial, vec![col("n", DataType::Text, false)]),
+    )
+    .unwrap();
+    // Sem id: o serial gera 1, 2, ...
+    let ins = |nome: &str| Statement::Insert {
+        table: TableName::unqualified("s"),
+        columns: Some(vec!["n".into()]),
+        rows: vec![vec![Expr::Literal(text(nome))]],
+    };
+    execute(&mut db, &mut s, ins("a")).unwrap();
+    execute(&mut db, &mut s, ins("b")).unwrap();
+    // Inserir o id 3 à mão colide com o que o serial vai gerar a seguir.
+    inserir(
+        &mut db,
+        &mut s,
+        "s",
+        vec![vec![Value::Int4(3), text("manual")]],
+    )
+    .unwrap();
+    assert_eq!(contar(&mut db, &mut s, "s"), 3);
+    let err = execute(&mut db, &mut s, ins("c"));
+    // O serial gerou 3 e a chave já existe: 23505, como no Postgres.
+    assert_eq!(err.unwrap_err().code(), "23505");
+}
