@@ -2,14 +2,14 @@
 
 use std::sync::Mutex;
 
-use mirage_core::{Database, QueryResult, Value};
+use mirage_core::{Database, QueryResult, Session, Value};
 use napi_derive::napi;
 use serde_json::{Map, Number, json};
 
 /// Banco em memória exposto ao JavaScript.
 #[napi]
 pub struct Mirage {
-    db: Mutex<Database>,
+    state: Mutex<(Database, Session)>,
 }
 
 #[napi]
@@ -17,7 +17,7 @@ impl Mirage {
     #[napi(constructor)]
     pub fn new() -> Self {
         Self {
-            db: Mutex::new(Database::new()),
+            state: Mutex::new((Database::new(), Session::new())),
         }
     }
 
@@ -27,11 +27,12 @@ impl Mirage {
     /// Em caso de erro, lança um `Error` cuja propriedade `code` é o SQLSTATE.
     #[napi]
     pub fn query(&self, sql: String) -> Result<serde_json::Value, napi::Error<String>> {
-        let mut db = self
-            .db
+        let mut state = self
+            .state
             .lock()
             .map_err(|_| napi::Error::new("XX000".to_owned(), "estado do banco corrompido"))?;
-        let results = mirage_sql::execute(&mut db, &sql)
+        let (db, session) = &mut *state;
+        let results = mirage_sql::execute(db, session, &sql)
             .map_err(|e| napi::Error::new(e.code().to_owned(), e.message().to_owned()))?;
         let last = results.last().cloned().unwrap_or_else(|| QueryResult {
             columns: Vec::new(),

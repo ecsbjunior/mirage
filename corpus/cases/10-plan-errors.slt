@@ -1,0 +1,25 @@
+# Erros de coluna e de tipo aparecem mesmo sem linhas (checagem antes da execução)
+statement ok
+CREATE TABLE vazia (t text, v int4);
+
+statement error 42883
+SELECT t FROM vazia WHERE t = 1;
+
+statement error 42703
+SELECT nao_existe FROM vazia WHERE true;
+
+statement error 42703
+SELECT t FROM vazia WHERE nao_existe = 'x';
+
+statement error 42804
+SELECT t FROM vazia WHERE v;
+
+statement error 42804
+SELECT t FROM vazia WHERE v AND true;
+
+statement error 42883
+SELECT t FROM vazia ORDER BY t, t = 1;
+
+query I
+SELECT v FROM vazia WHERE v = 1 AND t = 'x'
+----

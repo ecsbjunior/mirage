@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mirage_core::{Database, Value};
+use mirage_core::{Database, Session, Value};
 use mirage_sql::execute;
 
 #[derive(Debug)]
@@ -88,11 +88,12 @@ fn run_case(path: &Path) -> Vec<String> {
     let text = fs::read_to_string(path).expect("ler caso");
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     let mut db = Database::new();
+    let mut session = Session::new();
     let mut failures = Vec::new();
 
     for rec in parse(&text) {
         let where_ = format!("{name}:{}", rec.line);
-        match (&rec.kind, execute(&mut db, &rec.sql)) {
+        match (&rec.kind, execute(&mut db, &mut session, &rec.sql)) {
             (Kind::StatementOk, Ok(_)) => {}
             (Kind::StatementOk, Err(e)) => {
                 failures.push(format!(

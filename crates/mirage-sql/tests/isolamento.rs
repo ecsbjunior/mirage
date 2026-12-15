@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use mirage_core::{Database, Value};
+use mirage_core::{Database, Session, Value};
 use mirage_sql::execute;
 
 const THREADS: i32 = 8;
@@ -19,9 +19,10 @@ fn schemas_em_paralelo_nao_se_misturam() {
             let db = Arc::clone(&db);
             thread::spawn(move || {
                 let schema = format!("iso_{t}");
-                let guard = |sql: &str| {
+                let mut session = Session::new();
+                let mut guard = |sql: &str| {
                     let mut d = db.lock().unwrap();
-                    execute(&mut d, sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
+                    execute(&mut d, &mut session, sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
                 };
                 guard(&format!("CREATE SCHEMA {schema};"));
                 guard(&format!("CREATE TABLE {schema}.itens (valor int4);"));
@@ -51,7 +52,37 @@ fn schemas_em_paralelo_nao_se_misturam() {
     }
 
     let mut d = db.lock().unwrap();
+    let mut session = Session::new();
     for t in 0..THREADS {
-        execute(&mut d, &format!("DROP SCHEMA iso_{t} CASCADE;")).unwrap();
+        execute(
+            &mut d,
+            &mut session,
+            &format!("DROP SCHEMA iso_{t} CASCADE;"),
+        )
+        .unwrap();
     }
+}
+
+#[test]
+fn sessoes_diferentes_tem_search_path_proprio() {
+    let mut db = Database::new();
+    let mut a = Session::new();
+    let mut b = Session::new();
+    execute(&mut db, &mut a, "CREATE SCHEMA sa; CREATE SCHEMA sb;").unwrap();
+    execute(
+        &mut db,
+        &mut a,
+        "CREATE TABLE sa.t (x int4); CREATE TABLE sb.t (x int4);",
+    )
+    .unwrap();
+    execute(&mut db, &mut a, "INSERT INTO sa.t VALUES (1);").unwrap();
+    execute(&mut db, &mut b, "INSERT INTO sb.t VALUES (2);").unwrap();
+
+    execute(&mut db, &mut a, "SET search_path TO sa;").unwrap();
+    execute(&mut db, &mut b, "SET search_path TO sb;").unwrap();
+
+    let ra = execute(&mut db, &mut a, "SELECT x FROM t;").unwrap();
+    let rb = execute(&mut db, &mut b, "SELECT x FROM t;").unwrap();
+    assert_eq!(ra.last().unwrap().rows, vec![vec![Value::Int4(1)]]);
+    assert_eq!(rb.last().unwrap().rows, vec![vec![Value::Int4(2)]]);
 }

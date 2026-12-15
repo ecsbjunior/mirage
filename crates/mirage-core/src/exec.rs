@@ -1,12 +1,13 @@
 use std::cmp::Ordering;
 
-use crate::catalog::{Column, Database, Table};
+use crate::catalog::{Column, Database, Table, TableName};
 use crate::error::{Error, Result, sqlstate};
 use crate::plan::{CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement};
+use crate::session::Session;
 use crate::types::{DataType, Value};
 
-/// Executa um comando sobre o banco.
-pub fn execute(db: &mut Database, stmt: Statement) -> Result<QueryResult> {
+/// Executa um comando sobre o banco, no contexto da sessão.
+pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
     match stmt {
         Statement::CreateSchema {
             name,
@@ -24,7 +25,7 @@ pub fn execute(db: &mut Database, stmt: Statement) -> Result<QueryResult> {
             Ok(command("DROP SCHEMA"))
         }
         Statement::SetSearchPath(path) => {
-            db.set_search_path(path);
+            session.set_search_path(path);
             Ok(command("SET"))
         }
         Statement::CreateTable {
@@ -33,7 +34,7 @@ pub fn execute(db: &mut Database, stmt: Statement) -> Result<QueryResult> {
             if_not_exists,
         } => {
             check_duplicate_columns(&columns)?;
-            db.create_table(&name, columns, if_not_exists)?;
+            db.create_table(&name, columns, if_not_exists, session.search_path())?;
             Ok(command("CREATE TABLE"))
         }
         Statement::Insert {
@@ -41,10 +42,10 @@ pub fn execute(db: &mut Database, stmt: Statement) -> Result<QueryResult> {
             columns,
             rows,
         } => {
-            let n = insert(db, &table, columns.as_deref(), rows)?;
+            let n = insert(db, session, &table, columns.as_deref(), rows)?;
             Ok(command(&format!("INSERT 0 {n}")))
         }
-        Statement::Select(select) => select_rows(db, &select),
+        Statement::Select(select) => select_rows(db, session, &select),
     }
 }
 
@@ -70,20 +71,22 @@ fn check_duplicate_columns(columns: &[Column]) -> Result<()> {
 
 fn insert(
     db: &mut Database,
-    table_name: &crate::catalog::TableName,
+    session: &Session,
+    table_name: &TableName,
     columns: Option<&[String]>,
     rows: Vec<Vec<Value>>,
 ) -> Result<usize> {
+    let path = session.search_path();
     // Valida tudo antes de escrever: se uma linha falha, nenhuma é inserida.
     let built = {
-        let table = db.table(table_name)?;
+        let table = db.table(table_name, path)?;
         let targets = insert_targets(table, columns, &rows)?;
         rows.into_iter()
             .map(|values| build_row(table, &targets, values))
             .collect::<Result<Vec<_>>>()?
     };
     let n = built.len();
-    db.table_mut(table_name)?.rows_mut().extend(built);
+    db.table_mut(table_name, path)?.rows_mut().extend(built);
     Ok(n)
 }
 
@@ -154,19 +157,23 @@ fn build_row(table: &Table, targets: &[usize], values: Vec<Value>) -> Result<Vec
     Ok(row)
 }
 
-fn select_rows(db: &Database, select: &Select) -> Result<QueryResult> {
+fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<QueryResult> {
     let table = match &select.from {
-        Some(name) => Some(db.table(name)?),
+        Some(name) => Some(db.table(name, session.search_path())?),
         None => None,
     };
+    let empty_cols: &[Column] = &[];
+    let cols = table.map_or(empty_cols, |t| t.columns.as_slice());
+
+    // Checagem estática: erros de coluna e de tipo aparecem mesmo sem linhas.
+    check_select(select, table)?;
+
     // Sem FROM, a consulta age sobre uma única linha vazia (como `SELECT 1`).
     let unit_row: Vec<Vec<Value>> = vec![Vec::new()];
     let source: &[Vec<Value>] = match table {
         Some(t) => t.rows(),
         None => &unit_row,
     };
-    let empty_cols: &[Column] = &[];
-    let cols = table.map_or(empty_cols, |t| t.columns.as_slice());
 
     // 1. Filtro (WHERE): só entra a linha cuja condição é verdadeira.
     let mut selected: Vec<&Vec<Value>> = Vec::new();
@@ -225,7 +232,77 @@ fn select_rows(db: &Database, select: &Select) -> Result<QueryResult> {
     })
 }
 
-/// Resolve a lista de projeção em metadados de colunas e expressões a avaliar.
+/// Verificação de tipos antes da execução, como o planejador do Postgres faz.
+fn check_select(select: &Select, table: Option<&Table>) -> Result<()> {
+    if let Some(f) = &select.filter {
+        expect_boolean(check_expr(f, table)?, "WHERE")?;
+    }
+    for o in &select.order_by {
+        check_expr(&o.expr, table)?;
+    }
+    for item in &select.projection {
+        if let SelectItem::Expr { expr, .. } = item {
+            check_expr(expr, table)?;
+        }
+    }
+    Ok(())
+}
+
+/// Tipo estático de uma expressão. `None` quando é `NULL` (compatível com qualquer tipo).
+fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
+    Ok(match expr {
+        Expr::Column(name) => Some(column(name, table)?.ty),
+        Expr::Literal(v) => v.data_type(),
+        Expr::Not(e) => {
+            expect_boolean(check_expr(e, table)?, "NOT")?;
+            Some(DataType::Bool)
+        }
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            expect_boolean(check_expr(a, table)?, "AND/OR")?;
+            expect_boolean(check_expr(b, table)?, "AND/OR")?;
+            Some(DataType::Bool)
+        }
+        Expr::Compare { left, right, .. } => {
+            let (l, r) = (check_expr(left, table)?, check_expr(right, table)?);
+            if let (Some(l), Some(r)) = (l, r)
+                && !comparable(l, r)
+            {
+                return Err(Error::new(
+                    sqlstate::UNDEFINED_FUNCTION,
+                    format!("operator does not exist: {} = {}", l.name(), r.name()),
+                ));
+            }
+            Some(DataType::Bool)
+        }
+        Expr::IsNull { expr, .. } => {
+            check_expr(expr, table)?;
+            Some(DataType::Bool)
+        }
+    })
+}
+
+fn expect_boolean(ty: Option<DataType>, context: &str) -> Result<()> {
+    match ty {
+        None | Some(DataType::Bool) => Ok(()),
+        Some(t) => Err(Error::new(
+            sqlstate::DATATYPE_MISMATCH,
+            format!(
+                "argument of {context} must be type boolean, not type {}",
+                t.name()
+            ),
+        )),
+    }
+}
+
+fn is_numeric(ty: DataType) -> bool {
+    matches!(ty, DataType::Int4 | DataType::Int8 | DataType::Float8)
+}
+
+/// Dois tipos se comparam se são ambos numéricos ou se são iguais.
+fn comparable(a: DataType, b: DataType) -> bool {
+    (is_numeric(a) && is_numeric(b)) || a == b
+}
+
 fn projection(select: &Select, table: Option<&Table>) -> Result<(Vec<ColumnMeta>, Vec<Expr>)> {
     let mut metas = Vec::new();
     let mut exprs = Vec::new();
@@ -254,25 +331,13 @@ fn projection(select: &Select, table: Option<&Table>) -> Result<(Vec<ColumnMeta>
                 };
                 metas.push(ColumnMeta {
                     name,
-                    ty: infer_type(expr, table)?,
+                    ty: check_expr(expr, table)?.unwrap_or(DataType::Text),
                 });
                 exprs.push(expr.clone());
             }
         }
     }
     Ok((metas, exprs))
-}
-
-fn infer_type(expr: &Expr, table: Option<&Table>) -> Result<DataType> {
-    Ok(match expr {
-        Expr::Column(name) => column(name, table)?.ty,
-        Expr::Literal(v) => v.data_type().unwrap_or(DataType::Text),
-        Expr::Not(_)
-        | Expr::And(..)
-        | Expr::Or(..)
-        | Expr::Compare { .. }
-        | Expr::IsNull { .. } => DataType::Bool,
-    })
 }
 
 fn column<'a>(name: &str, table: Option<&'a Table>) -> Result<&'a Column> {

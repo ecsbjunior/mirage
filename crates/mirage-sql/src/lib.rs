@@ -3,7 +3,7 @@
 use mirage_core::catalog::{Column, TableName};
 use mirage_core::error::sqlstate;
 use mirage_core::plan::{Expr, OrderBy, Select, SelectItem, Statement};
-use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Value};
+use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
 use sqlparser::ast::{
     self as ast, BinaryOperator, ColumnOption, GroupByExpr, LimitClause, ObjectNamePart,
     OrderByKind, SelectItem as AstSelectItem, SetExpr, TableFactor, TableObject, UnaryOperator,
@@ -13,13 +13,13 @@ use sqlparser::parser::Parser;
 
 /// Faz parsing de um script SQL, traduz cada comando e executa em ordem.
 /// Devolve o resultado de cada comando. Para no primeiro erro.
-pub fn execute(db: &mut Database, sql: &str) -> Result<Vec<QueryResult>> {
+pub fn execute(db: &mut Database, session: &mut Session, sql: &str) -> Result<Vec<QueryResult>> {
     let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
         .map_err(|e| Error::new(sqlstate::SYNTAX_ERROR, e.to_string()))?;
     let mut results = Vec::with_capacity(statements.len());
     for stmt in statements {
         let plan = translate(stmt)?;
-        results.push(mirage_core::execute(db, plan)?);
+        results.push(mirage_core::execute(db, session, plan)?);
     }
     Ok(results)
 }

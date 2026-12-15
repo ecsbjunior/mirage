@@ -85,30 +85,18 @@ impl Schema {
     }
 }
 
-/// Banco em memória: schemas, tabelas e o `search_path` da sessão.
+/// Banco em memória: schemas e tabelas. O `search_path` fica na `Session`.
 #[derive(Debug, Clone)]
 pub struct Database {
     schemas: BTreeMap<String, Schema>,
-    search_path: Vec<String>,
 }
 
 impl Database {
-    /// Cria um banco com o schema `public` e `search_path` igual a `public`.
+    /// Cria um banco com o schema `public`.
     pub fn new() -> Self {
         let mut schemas = BTreeMap::new();
         schemas.insert("public".to_owned(), Schema::default());
-        Self {
-            schemas,
-            search_path: vec!["public".to_owned()],
-        }
-    }
-
-    pub fn search_path(&self) -> &[String] {
-        &self.search_path
-    }
-
-    pub fn set_search_path(&mut self, path: Vec<String>) {
-        self.search_path = path;
+        Self { schemas }
     }
 
     pub fn schema(&self, name: &str) -> Option<&Schema> {
@@ -153,12 +141,13 @@ impl Database {
         Ok(())
     }
 
-    /// Cria uma tabela. Sem schema explícito, usa o primeiro schema existente do `search_path`.
+    /// Cria uma tabela. Sem schema explícito, usa o primeiro schema existente de `search_path`.
     pub fn create_table(
         &mut self,
         name: &TableName,
         columns: Vec<Column>,
         if_not_exists: bool,
+        search_path: &[String],
     ) -> Result<()> {
         let schema_name = match &name.schema {
             Some(s) => {
@@ -167,8 +156,7 @@ impl Database {
                 }
                 s.clone()
             }
-            None => self
-                .search_path
+            None => search_path
                 .iter()
                 .find(|s| self.schemas.contains_key(*s))
                 .cloned()
@@ -201,7 +189,7 @@ impl Database {
     }
 
     /// Localiza uma tabela e devolve o schema real em que ela está.
-    pub fn locate(&self, name: &TableName) -> Result<(String, String)> {
+    pub fn locate(&self, name: &TableName, search_path: &[String]) -> Result<(String, String)> {
         let not_found = || {
             Error::new(
                 sqlstate::UNDEFINED_TABLE,
@@ -217,8 +205,7 @@ impl Database {
                     Err(not_found())
                 }
             }
-            None => self
-                .search_path
+            None => search_path
                 .iter()
                 .find(|s| {
                     self.schemas
@@ -230,13 +217,17 @@ impl Database {
         }
     }
 
-    pub fn table(&self, name: &TableName) -> Result<&Table> {
-        let (schema, table) = self.locate(name)?;
+    pub fn table(&self, name: &TableName, search_path: &[String]) -> Result<&Table> {
+        let (schema, table) = self.locate(name, search_path)?;
         Ok(&self.schemas[&schema].tables[&table])
     }
 
-    pub(crate) fn table_mut(&mut self, name: &TableName) -> Result<&mut Table> {
-        let (schema, table) = self.locate(name)?;
+    pub(crate) fn table_mut(
+        &mut self,
+        name: &TableName,
+        search_path: &[String],
+    ) -> Result<&mut Table> {
+        let (schema, table) = self.locate(name, search_path)?;
         Ok(self
             .schemas
             .get_mut(&schema)
