@@ -6,13 +6,13 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 
 ## Itens
 
-### 1. Índice hash na chave primária
+### 1. Índice hash na chave primária (concluído: commits `9ca54aa`, `ac5f4de`)
 - **Problema:** a verificação de chave varre a tabela a cada linha inserida (`check_primary_keys` em `crates/mirage-core/src/exec.rs`). `WHERE id = ?` também varre.
 - **Evidência:** bench, lote de 10.000 linhas: 238 ms com PK, 102 ms sem PK (razão 2,3). Inserção uma a uma de 10.000: 859 ms.
 - **Efeito esperado:** a escrita com PK perto da escrita sem PK, e `WHERE` por chave deixa de ser linear.
 - **Plano:** `docs/PLANO-PK-E-DML.md` (a ser escrito pelo Opus).
 
-### 2. UPDATE e DELETE
+### 2. UPDATE e DELETE (concluído: commits `c1695d1`, `509c71e`, `2c5b8b8`, `84bab6f`, `91ed226`)
 - **Problema:** `UPDATE` e `DELETE` dão `0A000` ("comando SQL").
 - **Evidência:** cenários C4-U e C4-D do bench ficam fora da comparação (o pg-mem roda). Knex `update()` e `del()` são comuns em testes.
 - **Efeito esperado:** C4-U e C4-D entram no portão `ok` e são medidos.
@@ -51,6 +51,10 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 - Tipos `float4`/`real`, `numeric`, `date` e `timestamp`.
 
 ## Já concluídos nesta frente
+
+- Uma só chave primária por tabela, com 42P16 (commit `95fbd76`).
+- Índice hash na chave primária: lote de 10.000 com PK ficou em 1,02 vez o lote sem PK, antes 2,33 (`bench/resultados/pk-indice.md`).
+- UPDATE e DELETE, com `DEFAULT`, parâmetros, tags do protocolo e knex. C4-U ~70 ms e C4-D ~86 ms por 1000 chamadas (`bench/resultados/dml.md`).
 
 - `rowCount` de INSERT, UPDATE e DELETE vem da tag (commit `0acf527`).
 - Transporte do resultado como texto JSON: leitura de 1.000 linhas de 3,5 ms para 1,4 ms (commit `0c51152`).
