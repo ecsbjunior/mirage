@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::catalog::{Database, Table};
 use crate::error::{Error, Result, sqlstate};
-use crate::plan::{Expr, SelectItem, Statement};
+use crate::plan::{Expr, SelectItem, Statement, for_each_expr_mut};
 use crate::session::Session;
 use crate::types::{DataType, Value};
 
@@ -142,7 +142,7 @@ impl Inference {
                     self.hints.entry(*n).or_default().push(t);
                 }
             }
-            Expr::Column(_) | Expr::Literal(_) => {}
+            Expr::Column(_) | Expr::Literal(_) | Expr::Function(_) => {}
             Expr::Not(x) => self.walk(x, table, Some(DataType::Bool)),
             Expr::And(a, b) | Expr::Or(a, b) => {
                 self.walk(a, table, Some(DataType::Bool));
@@ -167,39 +167,6 @@ fn static_type(e: &Expr, table: Option<&Table>) -> Option<DataType> {
     }
 }
 
-/// Aplica `f` a cada expressão de topo do comando, em profundidade.
-fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
-    match stmt {
-        Statement::Select(s) => {
-            if let Some(e) = &mut s.filter {
-                f(e);
-            }
-            for o in &mut s.order_by {
-                f(&mut o.expr);
-            }
-            for item in &mut s.projection {
-                if let SelectItem::Expr { expr, .. } = item {
-                    f(expr);
-                }
-            }
-            if let Some(e) = &mut s.limit {
-                f(e);
-            }
-            if let Some(e) = &mut s.offset {
-                f(e);
-            }
-        }
-        Statement::Insert { rows, .. } => {
-            for row in rows {
-                for e in row {
-                    f(e);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Troca `$n` por `Literal(values[n-1])`, em profundidade.
 fn substitute(e: &mut Expr, values: &[Value]) {
     match e {
@@ -207,7 +174,7 @@ fn substitute(e: &mut Expr, values: &[Value]) {
             let v = values[*n - 1].clone();
             *e = Expr::Literal(v);
         }
-        Expr::Column(_) | Expr::Literal(_) => {}
+        Expr::Column(_) | Expr::Literal(_) | Expr::Function(_) => {}
         Expr::Not(x) | Expr::IsNull { expr: x, .. } => substitute(x, values),
         Expr::And(a, b) | Expr::Or(a, b) => {
             substitute(a, values);

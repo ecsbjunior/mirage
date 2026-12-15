@@ -1,17 +1,46 @@
-/// Estado de uma sessão: hoje, só o `search_path`.
+use std::collections::BTreeMap;
+
+use crate::error::{Error, Result, sqlstate};
+
+/// Versão anunciada pelo servidor. Deve bater com a major do Postgres usado na fidelidade.
+pub const SERVER_VERSION: &str = "17.0";
+
+/// Estado de uma sessão: `search_path`, nome do banco e parâmetros de configuração (GUCs).
 ///
 /// Cada conexão (por exemplo, cada instância `Mirage` no Node) tem a sua,
-/// então mudar o `search_path` em uma sessão não afeta as outras.
+/// então mudar o `search_path` ou um GUC em uma sessão não afeta as outras.
 #[derive(Debug, Clone)]
 pub struct Session {
     search_path: Vec<String>,
+    database: String,
+    gucs: BTreeMap<&'static str, String>,
 }
 
+/// GUCs conhecidos e seus valores padrão. `search_path` tem tratamento próprio.
+const DEFAULT_GUCS: &[(&str, &str)] = &[
+    ("application_name", ""),
+    ("client_encoding", "UTF8"),
+    ("server_encoding", "UTF8"),
+    ("server_version", SERVER_VERSION),
+    ("DateStyle", "ISO, MDY"),
+    ("TimeZone", "UTC"),
+    ("extra_float_digits", "1"),
+    ("statement_timeout", "0"),
+    ("integer_datetimes", "on"),
+    ("standard_conforming_strings", "on"),
+    ("is_superuser", "on"),
+];
+
 impl Session {
-    /// Sessão nova, com `search_path` igual a `public`.
+    /// Sessão nova, com `search_path` igual a `public` e banco `mirage`.
     pub fn new() -> Self {
         Self {
             search_path: vec!["public".to_owned()],
+            database: "mirage".to_owned(),
+            gucs: DEFAULT_GUCS
+                .iter()
+                .map(|(k, v)| (*k, (*v).to_owned()))
+                .collect(),
         }
     }
 
@@ -22,6 +51,62 @@ impl Session {
     pub fn set_search_path(&mut self, path: Vec<String>) {
         self.search_path = path;
     }
+
+    pub fn database(&self) -> &str {
+        &self.database
+    }
+
+    pub fn set_database(&mut self, name: impl Into<String>) {
+        self.database = name.into();
+    }
+
+    /// Valor de um GUC. Nomes são comparados sem diferenciar maiúsculas.
+    pub fn guc(&self, name: &str) -> Result<String> {
+        if name == "search_path" {
+            return Ok(self.search_path.join(", "));
+        }
+        self.gucs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+            .ok_or_else(|| unknown_guc(name))
+    }
+
+    /// Define um GUC. `client_encoding` só aceita UTF8.
+    pub fn set_guc(&mut self, name: &str, value: &str) -> Result<()> {
+        if name == "search_path" {
+            self.search_path = value
+                .split(',')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect();
+            return Ok(());
+        }
+        let key = self
+            .gucs
+            .keys()
+            .copied()
+            .find(|k| k.eq_ignore_ascii_case(name))
+            .ok_or_else(|| unknown_guc(name))?;
+        if key == "client_encoding"
+            && !value.eq_ignore_ascii_case("utf8")
+            && !value.eq_ignore_ascii_case("utf-8")
+        {
+            return Err(Error::new(
+                sqlstate::FEATURE_NOT_SUPPORTED,
+                format!("client_encoding {value} is not supported; only UTF8"),
+            ));
+        }
+        self.gucs.insert(key, value.to_owned());
+        Ok(())
+    }
+}
+
+fn unknown_guc(name: &str) -> Error {
+    Error::new(
+        sqlstate::UNDEFINED_OBJECT,
+        format!("unrecognized configuration parameter \"{name}\""),
+    )
 }
 
 impl Default for Session {

@@ -1,0 +1,40 @@
+# SET/SHOW de parâmetros de sessão e funções de sistema
+statement ok
+SET application_name = 'teste_app';
+
+query T
+SHOW application_name
+----
+teste_app
+
+statement ok
+CREATE SCHEMA s12;
+
+statement ok
+SET search_path TO s12;
+
+query T
+SHOW search_path
+----
+s12
+
+query T
+SELECT current_schema()
+----
+s12
+
+# skip: postgres
+query T
+SELECT current_database()
+----
+mirage
+
+statement ok
+SELECT version();
+
+statement error 42704
+SHOW nao_existe;
+
+# skip: postgres
+statement error 0A000
+SET client_encoding = 'LATIN1';

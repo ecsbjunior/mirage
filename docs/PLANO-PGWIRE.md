@@ -13,7 +13,7 @@ O servidor está pronto quando este fluxo roda em um teste Node (`node --test`),
 
 1. Iniciar `mirage-server --port 0` e ler a porta impressa.
 2. Criar `knex({ client: 'pg', connection: { host: '127.0.0.1', port, user: 'teste', database: 'mirage' } })`.
-   - O knex manda `select version();` sozinho e precisa receber `PostgreSQL 16.0 ...`.
+   - O knex manda `select version();` sozinho e precisa receber `PostgreSQL 17.0 ...`.
 3. `knex.raw('create schema teste_1')`, depois criar uma instância com `searchPath: ['teste_1']`.
 4. `knex.schema.createTable('usuarios', t => { t.integer('id').notNullable(); t.text('nome'); t.boolean('ativo'); t.bigInteger('saldo') })`.
 5. `knex('usuarios').insert([{ id: 1, nome: 'Ana', ativo: true, saldo: 10 }, { id: 2, nome: null, ativo: false, saldo: 20 }])` resulta em `rowCount` 2.
@@ -240,7 +240,7 @@ Tudo é **[Sugestão]**, salvo indicação.
   - `IN (...)` (`whereIn`).
   - Sem eles, a maioria dos schemas knex reais falha. Sugestão: uma etapa logo após a 8, começando por `varchar(n)` e `serial`.
 - **Como os testes obtêm um servidor:** binário com `--port 0` (este plano) ou `Mirage.listen()` (etapa 9), que compartilha o estado.
-- **Versão anunciada:** `16.0`. Deve ser a mesma major do Postgres da fidelidade, porque clientes ligam recursos pela versão.
+- **Versão anunciada:** `17.0`. Deve ser a mesma major do Postgres da fidelidade, porque clientes ligam recursos pela versão.
 - **Motor ou interceptação:** este plano ensina `SET`, `SHOW` e `version()` ao motor. Interceptar o texto no `mirage-pgwire` é mais rápido, mas não serve ao binding nem ao corpus.
 
 ### Riscos

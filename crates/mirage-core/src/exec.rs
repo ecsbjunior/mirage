@@ -2,13 +2,32 @@ use std::cmp::Ordering;
 
 use crate::catalog::{Column, Database, Table, TableName};
 use crate::error::{Error, Result, sqlstate};
-use crate::plan::{CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement};
-use crate::session::Session;
+use crate::plan::{
+    CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement,
+    for_each_expr_mut, visit_mut,
+};
+use crate::session::{SERVER_VERSION, Session};
 use crate::types::{DataType, Value};
 
 /// Executa um comando sobre o banco, no contexto da sessão.
 pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
+    let stmt = resolve_functions(stmt, db, session)?;
     match stmt {
+        Statement::SetGuc { name, value } => {
+            session.set_guc(&name, &value)?;
+            Ok(command("SET"))
+        }
+        Statement::Show(name) => {
+            let value = session.guc(&name)?;
+            Ok(QueryResult {
+                columns: vec![ColumnMeta {
+                    name: name.clone(),
+                    ty: DataType::Text,
+                }],
+                rows: vec![vec![Value::Text(value)]],
+                command_tag: "SHOW".to_owned(),
+            })
+        }
         Statement::CreateSchema {
             name,
             if_not_exists,
@@ -49,6 +68,63 @@ pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Res
     }
 }
 
+/// Troca as funções de sistema pelo valor que têm na sessão. Antes disso, a
+/// coluna de uma função sem alias ganha o nome da função, como no Postgres.
+fn resolve_functions(mut stmt: Statement, db: &Database, session: &Session) -> Result<Statement> {
+    if let Statement::Select(s) = &mut stmt {
+        for item in &mut s.projection {
+            if let SelectItem::Expr {
+                expr: Expr::Function(name),
+                alias,
+            } = item
+                && alias.is_none()
+            {
+                *alias = Some(name.clone());
+            }
+        }
+    }
+    let mut failure = None;
+    for_each_expr_mut(&mut stmt, &mut |top| {
+        visit_mut(top, &mut |node| {
+            if let Expr::Function(name) = node {
+                match session_function(name, db, session) {
+                    Ok(v) => *node = Expr::Literal(v),
+                    Err(e) => {
+                        failure.get_or_insert(e);
+                    }
+                }
+            }
+        });
+    });
+    match failure {
+        Some(e) => Err(e),
+        None => Ok(stmt),
+    }
+}
+
+/// Valor das funções de sistema suportadas. Qualquer outra gera `42883`.
+fn session_function(name: &str, db: &Database, session: &Session) -> Result<Value> {
+    match name {
+        "version" => Ok(Value::Text(format!(
+            "PostgreSQL {SERVER_VERSION} (mirage 0.1.0) on x86_64-pc-linux-gnu, 64-bit"
+        ))),
+        "current_schema" => Ok(session
+            .search_path()
+            .iter()
+            .find(|s| db.schema(s).is_some())
+            .map_or(Value::Null, |s| Value::Text(s.clone()))),
+        "current_database" => Ok(Value::Text(session.database().to_owned())),
+        other => Err(undefined_function(other)),
+    }
+}
+
+fn undefined_function(name: &str) -> Error {
+    Error::new(
+        sqlstate::UNDEFINED_FUNCTION,
+        format!("function {name}() does not exist"),
+    )
+}
+
 /// Metadados das colunas de um comando, sem executá-lo e sem ler linhas.
 /// Comandos sem linhas devolvem vazio. Erros de coluna e de tipo aparecem aqui,
 /// como no `Describe` do Postgres.
@@ -62,6 +138,10 @@ pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Ve
             check_select(select, table)?;
             Ok(projection(select, table)?.0)
         }
+        Statement::Show(name) => Ok(vec![ColumnMeta {
+            name: name.clone(),
+            ty: DataType::Text,
+        }]),
         _ => Ok(Vec::new()),
     }
 }
@@ -308,6 +388,10 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
     Ok(match expr {
         Expr::Column(name) => Some(column(name, table)?.ty),
         Expr::Literal(v) => v.data_type(),
+        Expr::Function(name) => match name.as_str() {
+            "version" | "current_schema" | "current_database" => Some(DataType::Text),
+            other => return Err(undefined_function(other)),
+        },
         // Tipo do parâmetro só é conhecido com o bind (etapa 2).
         Expr::Param(_) => None,
         Expr::Not(e) => {
@@ -451,6 +535,7 @@ fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value> {
             row[idx].clone()
         }
         Expr::Literal(v) => v.clone(),
+        Expr::Function(name) => return Err(undefined_function(name)),
         Expr::Param(n) => {
             return Err(Error::new("42P02", format!("there is no parameter ${n}")));
         }

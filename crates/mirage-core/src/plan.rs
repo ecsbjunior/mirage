@@ -21,6 +21,8 @@ pub enum Expr {
     Literal(Value),
     /// Parâmetro `$n` (1-based). Sem valor vinculado, a avaliação gera `42P02`.
     Param(usize),
+    /// Função de sistema sem argumentos (ex.: `version()`). A sessão a resolve antes da execução.
+    Function(String),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
@@ -70,6 +72,13 @@ pub enum Statement {
         cascade: bool,
     },
     SetSearchPath(Vec<String>),
+    /// `SET <guc> = <valor>`, para parâmetros de configuração que não são `search_path`.
+    SetGuc {
+        name: String,
+        value: String,
+    },
+    /// `SHOW <guc>`: uma linha com o valor do parâmetro na sessão.
+    Show(String),
     CreateTable {
         name: TableName,
         columns: Vec<Column>,
@@ -99,4 +108,54 @@ pub struct QueryResult {
     pub rows: Vec<Vec<Value>>,
     /// Tag de comando no formato do Postgres, por exemplo `INSERT 0 2` ou `SELECT 1`.
     pub command_tag: String,
+}
+
+/// Aplica `f` a cada expressão de topo do comando (sem descer nas subexpressões).
+pub(crate) fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
+    match stmt {
+        Statement::Select(s) => {
+            if let Some(e) = &mut s.filter {
+                f(e);
+            }
+            for o in &mut s.order_by {
+                f(&mut o.expr);
+            }
+            for item in &mut s.projection {
+                if let SelectItem::Expr { expr, .. } = item {
+                    f(expr);
+                }
+            }
+            if let Some(e) = &mut s.limit {
+                f(e);
+            }
+            if let Some(e) = &mut s.offset {
+                f(e);
+            }
+        }
+        Statement::Insert { rows, .. } => {
+            for row in rows {
+                for e in row {
+                    f(e);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Aplica `f` a um nó e depois a todos os seus filhos, em profundidade.
+pub(crate) fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    f(e);
+    match e {
+        Expr::Column(_) | Expr::Literal(_) | Expr::Param(_) | Expr::Function(_) => {}
+        Expr::Not(x) | Expr::IsNull { expr: x, .. } => visit_mut(x, f),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            visit_mut(a, f);
+            visit_mut(b, f);
+        }
+        Expr::Compare { left, right, .. } => {
+            visit_mut(left, f);
+            visit_mut(right, f);
+        }
+    }
 }

@@ -133,7 +133,7 @@ O caminho é ensinar o motor (`mirage-sql` + core), em vez de interceptar texto 
 
 | Entrada | Quem manda | Resposta |
 |---|---|---|
-| `select version();` | knex, uma vez por instância (na primeira conexão; pulado se `version` estiver na config) | 1 linha, coluna `version` (`text`): `PostgreSQL 16.0 (mirage 0.1.0) on x86_64-pc-linux-gnu, 64-bit` |
+| `select version();` | knex, uma vez por instância (na primeira conexão; pulado se `version` estiver na config) | 1 linha, coluna `version` (`text`): `PostgreSQL 17.0 (mirage 0.1.0) on x86_64-pc-linux-gnu, 64-bit` |
 | `set search_path to "a","b"` | knex com `searchPath`, em cada conexão nova do pool | Já suportado (identificador com aspas) |
 | `SET <guc> = / TO <valor>` (`client_encoding`, `application_name`, `DateStyle`, `TimeZone`, `extra_float_digits`, `statement_timeout`) | JDBC, ORMs, poolers | Guarda em `Session`, tag `SET`. `client_encoding` diferente de UTF8 gera `0A000`. |
 | `SHOW <guc>` | Alguns drivers e ferramentas | 1 linha `text` com o valor da sessão, tag `SHOW`; GUC desconhecido gera `42704` |
@@ -142,7 +142,7 @@ O caminho é ensinar o motor (`mirage-sql` + core), em vez de interceptar texto 
 | `pg_catalog.*`, `information_schema.*` | `psql \d`, knex `hasTable`/`hasColumn` | `0A000` neste MVP |
 
 - `ParameterStatus` no startup:
-  - `server_version=16.0`, `server_encoding=UTF8`, `client_encoding=UTF8`;
+  - `server_version=17.0`, `server_encoding=UTF8`, `client_encoding=UTF8`;
   - `DateStyle=ISO, MDY`, `integer_datetimes=on`, `standard_conforming_strings=on`;
   - `TimeZone=UTC`, `is_superuser=on`.
 - A versão anunciada deve ser a mesma major do Postgres usado no teste de fidelidade.

@@ -103,6 +103,24 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 .collect::<Result<Vec<_>>>()?;
             Ok(Statement::SetSearchPath(path))
         }
+        S::Set(ast::Set::SingleAssignment {
+            scope: None,
+            hivevar: false,
+            variable,
+            values,
+        }) => {
+            let [value] = values.as_slice() else {
+                return unsupported("SET com mais de um valor");
+            };
+            Ok(Statement::SetGuc {
+                name: single_name(&variable)?,
+                value: set_value(value)?,
+            })
+        }
+        S::ShowVariable { variable } => match variable.as_slice() {
+            [name] => Ok(Statement::Show(ident_name(name))),
+            _ => unsupported("SHOW com nome qualificado"),
+        },
         S::CreateTable(ct) => {
             if ct.query.is_some()
                 || !ct.constraints.is_empty()
@@ -290,6 +308,15 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             _ => Expr::Literal(literal(e)?),
         },
         E::Nested(inner) => expr(inner)?,
+        // Funções de sistema sem argumentos, como `version()`. A sessão as resolve.
+        E::Function(f) => {
+            match &f.args {
+                ast::FunctionArguments::None => {}
+                ast::FunctionArguments::List(list) if list.args.is_empty() => {}
+                _ => return unsupported("função com argumentos"),
+            }
+            Expr::Function(single_name(&f.name)?)
+        }
         // Menos unário sobre número literal, por exemplo `-1`.
         E::UnaryOp {
             op: UnaryOperator::Minus,
@@ -411,6 +438,20 @@ fn ident_name(id: &ast::Ident) -> String {
         id.value.clone()
     } else {
         id.value.to_lowercase()
+    }
+}
+
+/// Valor de um `SET <guc> = <valor>` como texto, como o Postgres guarda.
+fn set_value(e: &ast::Expr) -> Result<String> {
+    match e {
+        ast::Expr::Identifier(id) => Ok(ident_name(id)),
+        ast::Expr::Value(vws) => match &vws.value {
+            ast::Value::SingleQuotedString(s) => Ok(s.clone()),
+            ast::Value::Number(n, _) => Ok(n.clone()),
+            ast::Value::Boolean(b) => Ok(if *b { "on" } else { "off" }.to_owned()),
+            _ => unsupported("valor de SET"),
+        },
+        _ => unsupported("valor de SET"),
     }
 }
 
