@@ -45,9 +45,9 @@ test('resultado vazio e tags de comando', () => {
   // A tag do motor leva a contagem: "SELECT 0" (igual ao caminho anterior).
   assert.equal(vazio.command, 'SELECT 0');
   assert.match(m.query('insert into t values (1), (2)').command, /^INSERT /);
-  // rowCount conta as linhas devolvidas (nenhuma, num INSERT); a contagem está na tag.
-  // Comportamento anterior, mantido nesta mudança.
-  assert.equal(m.query('insert into t values (1), (2)').rowCount, 0);
+  // rowCount de INSERT é o número de linhas inseridas, como no pg (vem da tag).
+  assert.equal(m.query('insert into t values (1), (2)').rowCount, 2);
+  assert.equal(m.query('select id from t').rowCount, 4);
 });
 
 test('fields: nome e tipo sempre; OID só na sessão', () => {

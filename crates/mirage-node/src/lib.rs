@@ -268,10 +268,22 @@ fn to_json_text(result: &QueryResult, oids: bool) -> String {
         }
         out.push('}');
     }
-    let _ = write!(out, "],\"rowCount\":{},\"command\":", result.rows.len());
+    let _ = write!(out, "],\"rowCount\":{},\"command\":", row_count(result));
     push_json_str(&mut out, &result.command_tag);
     out.push('}');
     out
+}
+
+/// Linhas afetadas, como o `pg` conta: num INSERT, UPDATE ou DELETE, é o número da tag
+/// (`INSERT 0 2` tem 2); nos demais comandos, são as linhas devolvidas.
+fn row_count(result: &QueryResult) -> usize {
+    let mut palavras = result.command_tag.split_whitespace();
+    match palavras.next() {
+        Some("INSERT" | "UPDATE" | "DELETE") => {
+            palavras.last().and_then(|n| n.parse().ok()).unwrap_or(0)
+        }
+        _ => result.rows.len(),
+    }
 }
 
 /// Escreve uma string JSON entre aspas. Escapa o que a especificação exige: aspas, barra
