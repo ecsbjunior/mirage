@@ -13,10 +13,33 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
 export declare class Mirage {
   constructor()
   /**
-   * Executa um ou mais comandos SQL separados por `;`.
-   * Retorna o resultado do último comando: `{ rows, fields, rowCount, command }`.
+   * Executa SQL e devolve o resultado do último comando: `{ rows, fields, rowCount, command }`.
+   *
+   * Sem `params`, aceita vários comandos separados por `;`. Com `params`, a SQL precisa
+   * ter um comando só, e `$1`, `$2`... recebem os valores (número, string, booleano ou null).
    *
    * Em caso de erro, lança um `Error` cuja propriedade `code` é o SQLSTATE.
    */
-  query(sql: string): any
+  query(sql: string, params?: Array<any> | undefined | null): any
+  /**
+   * Sobe o servidor com o protocolo do PostgreSQL sobre este banco. Devolve o servidor,
+   * com a porta escolhida (`0` pede uma porta livre) e `close()`.
+   */
+  listen(options?: ListenOptions | undefined | null): Promise<MirageServer>
+}
+
+/** Servidor do protocolo do PostgreSQL em execução. */
+export declare class MirageServer {
+  /** Porta em que o servidor escuta. */
+  get port(): number
+  /** Para de aceitar conexões e encerra as abertas. Chamar de novo não faz nada. */
+  close(): void
+}
+
+/** Opções de `listen`. */
+export interface ListenOptions {
+  /** Endereço para escutar. Padrão: `127.0.0.1`. */
+  host?: string
+  /** Porta. Padrão: `0`, que escolhe uma porta livre. */
+  port?: number
 }

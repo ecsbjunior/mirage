@@ -521,11 +521,13 @@ name = "mirage-node"
 version = "0.1.0"
 dependencies = [
  "mirage-core",
+ "mirage-pgwire",
  "mirage-sql",
  "napi",
  "napi-build",
  "napi-derive",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -566,6 +568,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

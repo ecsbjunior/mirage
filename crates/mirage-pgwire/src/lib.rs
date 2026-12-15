@@ -165,12 +165,22 @@ fn to_pg(e: mirage_core::Error) -> PgWireError {
 }
 
 /// Aceita conexões em `listener` e atende cada uma em uma tarefa própria.
+///
+/// As conexões ficam num `JoinSet`: quem cancela esta future (por exemplo com `abort`)
+/// também encerra as conexões abertas.
 pub async fn serve(listener: TcpListener, db: Arc<Mutex<Database>>) -> std::io::Result<()> {
+    let mut conexoes = tokio::task::JoinSet::new();
     loop {
-        let (socket, _addr) = listener.accept().await?;
-        let conn = Connection::new(db.clone());
-        tokio::spawn(async move {
-            let _ = pgwire::tokio::process_socket(socket, None, conn).await;
-        });
+        tokio::select! {
+            aceita = listener.accept() => {
+                let (socket, _addr) = aceita?;
+                let conn = Connection::new(db.clone());
+                conexoes.spawn(async move {
+                    let _ = pgwire::tokio::process_socket(socket, None, conn).await;
+                });
+            }
+            // Remove as conexões que já terminaram, para o conjunto não crescer sem limite.
+            Some(_) = conexoes.join_next(), if !conexoes.is_empty() => {}
+        }
     }
 }
