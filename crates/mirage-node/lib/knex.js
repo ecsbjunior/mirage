@@ -19,14 +19,65 @@ function prepararValor(valor) {
   if (ArrayBuffer.isView(valor)) {
     throw erroSemSuporte('parâmetro binário (Buffer ou TypedArray) não é suportado');
   }
-  if (valor instanceof Date) {
-    throw erroSemSuporte('parâmetro Date não é suportado (o mirage não tem tipos de data)');
-  }
+  if (valor instanceof Date) return dataParaTexto(valor);
   if (Array.isArray(valor)) {
     throw erroSemSuporte('parâmetro array não é suportado');
   }
   if (typeof valor === 'object') return JSON.stringify(valor);
   return String(valor);
+}
+
+/** OIDs de data no `pg`: `timestamp` sem fuso e `timestamptz`. */
+const OID_TIMESTAMP = 1114;
+const OID_TIMESTAMPTZ = 1184;
+
+/**
+ * `Date` como texto com a hora local e o deslocamento, igual ao `dateToString` do `pg`:
+ * `2026-12-15T07:00:00.000-03:00`.
+ */
+function dataParaTexto(d) {
+  if (Number.isNaN(d.getTime())) throw erroSemSuporte('Date inválida não pode ser enviada');
+  const pad = (n, w = 2) => String(n).padStart(w, '0');
+  const offset = -d.getTimezoneOffset();
+  const sinal = offset >= 0 ? '+' : '-';
+  const abs = Math.abs(offset);
+  return (
+    `${pad(d.getFullYear(), 4)}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+    `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}` +
+    `${sinal}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
+  );
+}
+
+const DATA_DO_MIRAGE = /^(-?\d{4,})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:([+-])(\d{2})(?::?(\d{2}))?)?$/;
+
+/**
+ * Texto de `timestamp` ou `timestamptz` (como o mirage devolve) para `Date`, como o `pg-types`:
+ * `timestamptz` e texto com deslocamento viram o instante; `timestamp` sem deslocamento é hora local.
+ */
+function textoParaData(texto, oid) {
+  const m = DATA_DO_MIRAGE.exec(texto);
+  if (!m) return texto;
+  const [ano, mes, dia, h, mi, s] = m.slice(1, 7).map(Number);
+  const ms = m[7] ? Number(m[7].padEnd(3, '0').slice(0, 3)) : 0;
+  if (m[8]) {
+    const offMin = (m[8] === '-' ? -1 : 1) * (Number(m[9]) * 60 + Number(m[10] || 0));
+    return new Date(Date.UTC(ano, mes - 1, dia, h, mi, s, ms) - offMin * 60000);
+  }
+  if (oid === OID_TIMESTAMPTZ) return new Date(Date.UTC(ano, mes - 1, dia, h, mi, s, ms));
+  return new Date(ano, mes - 1, dia, h, mi, s, ms);
+}
+
+/** Converte as colunas de data das linhas em `Date`, pelos OIDs dos campos. */
+function converterDatas(rows, fields) {
+  const datas = fields.filter((f) => f.dataTypeID === OID_TIMESTAMP || f.dataTypeID === OID_TIMESTAMPTZ);
+  if (datas.length === 0) return rows;
+  return rows.map((linha) => {
+    const nova = { ...linha };
+    for (const f of datas) {
+      if (typeof nova[f.name] === 'string') nova[f.name] = textoParaData(nova[f.name], f.dataTypeID);
+    }
+    return nova;
+  });
 }
 
 function erroSemSuporte(mensagem) {
@@ -69,7 +120,7 @@ function resultadoDoPg(resp) {
     dataTypeModifier: -1,
     format: 'text',
   }));
-  return { command, rowCount, oid, rows: resp.rows, fields };
+  return { command, rowCount, oid, rows: converterDatas(resp.rows, fields), fields };
 }
 
 function criarDriver(mirage) {
@@ -199,4 +250,4 @@ function criarClienteKnex(mirage) {
   return MirageKnexClient;
 }
 
-module.exports = { criarDriver, criarClienteKnex, prepararValor, resultadoDoPg };
+module.exports = { criarDriver, criarClienteKnex, prepararValor, resultadoDoPg, dataParaTexto, textoParaData };

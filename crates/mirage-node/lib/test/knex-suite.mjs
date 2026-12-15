@@ -170,6 +170,80 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       await knex.raw('create schema suite_a; create schema suite_b;');
       const a = await criar({ searchPath: ['suite_a'] });
       const b = await criar({ searchPath: ['suite_b'] });
+    test('dropTable e dropTableIfExists', async () => {
+      await knex.schema.createTable('tmp_drop', (t) => t.integer('a'));
+      await knex.schema.dropTable('tmp_drop');
+      await assert.rejects(knex('tmp_drop'), (err) => err.code === '42P01');
+      // Tabela que não existe: dropTableIfExists não dá erro.
+      await knex.schema.dropTableIfExists('tmp_drop');
+    });
+
+    test('alterTable: duas colunas numa instrução, com default constante', async () => {
+      await knex.schema.createTable('tmp_alter', (t) => t.integer('id'));
+      await knex('tmp_alter').insert({ id: 1 });
+      await knex.schema.alterTable('tmp_alter', (t) => {
+        t.text('nome').defaultTo('sem nome');
+        t.integer('nota');
+      });
+      const [linha] = await knex('tmp_alter');
+      assert.deepEqual(linha, { id: 1, nome: 'sem nome', nota: null });
+      await knex.schema.dropTable('tmp_alter');
+    });
+
+    test('unique e index no createTable: unicidade imposta, NULL repete', async () => {
+      await knex.schema.createTable('tmp_uni', (t) => {
+        t.integer('id');
+        t.text('email').unique();
+        t.integer('cidade');
+        t.index(['cidade']);
+      });
+      await knex('tmp_uni').insert({ id: 1, email: 'a@x', cidade: 1 });
+      await assert.rejects(
+        knex('tmp_uni').insert({ id: 2, email: 'a@x', cidade: 2 }),
+        (err) => err.code === '23505',
+      );
+      await knex('tmp_uni').insert([
+        { id: 3, email: null, cidade: 1 },
+        { id: 4, email: null, cidade: 1 },
+      ]);
+      await knex.schema.dropTable('tmp_uni');
+    });
+
+    test('timestamp: Date vai e volta como o mesmo instante, nas duas variantes', async () => {
+      await knex.schema.createTable('tmp_datas', (t) => {
+        t.integer('id');
+        t.timestamp('quando', { useTz: true });
+        t.timestamp('local', { useTz: false });
+      });
+      const instante = new Date('2026-12-15T10:00:00.250Z');
+      await knex('tmp_datas').insert({ id: 1, quando: instante, local: instante });
+      const [linha] = await knex('tmp_datas').where('id', 1);
+      assert.ok(linha.quando instanceof Date, 'timestamptz volta como Date');
+      assert.equal(linha.quando.getTime(), instante.getTime());
+      assert.ok(linha.local instanceof Date, 'timestamp volta como Date');
+      assert.equal(linha.local.getTime(), instante.getTime());
+      // Comparação com Date como parâmetro.
+      const depois = await knex('tmp_datas').where('quando', '>', new Date('2026-12-15T09:00:00Z'));
+      assert.equal(depois.length, 1);
+      await knex.schema.dropTable('tmp_datas');
+    });
+
+    test('timestamps(true, true) e knex.fn.now(): o banco preenche as datas', async () => {
+      await knex.schema.createTable('tmp_ts', (t) => {
+        t.integer('id');
+        t.timestamps(true, true);
+      });
+      const antes = Date.now() - 1000;
+      await knex('tmp_ts').insert({ id: 1 });
+      const [linha] = await knex('tmp_ts');
+      assert.ok(linha.created_at instanceof Date && linha.updated_at instanceof Date);
+      assert.ok(linha.created_at.getTime() >= antes, 'created_at é agora');
+      await knex('tmp_ts').where('id', 1).update({ updated_at: knex.fn.now() });
+      const [depois] = await knex('tmp_ts');
+      assert.ok(depois.updated_at.getTime() >= linha.updated_at.getTime());
+      await knex.schema.dropTable('tmp_ts');
+    });
+
       try {
         await a.schema.createTable('itens', (t) => t.integer('x'));
         await a('itens').insert({ x: 1 });

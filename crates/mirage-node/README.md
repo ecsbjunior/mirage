@@ -98,7 +98,13 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | `stream()` do knex | `0A000` | Só `createKnex` (no protocolo, o `pg` de verdade decide) |
 | `.timeout(ms, { cancel: true })` | erro do knex | O mirage não cancela consultas em andamento |
 | `float()` / tipo `real` | `0A000` | Use `double` |
-| Parâmetros `Buffer`, `Date` ou arrays | `0A000` (só `createKnex`) | `Date` e arrays o `pg` converte em texto antes de enviar, então pelo protocolo não dão erro |
+| Parâmetros `Buffer` ou arrays | `0A000` (só `createKnex`) | O `pg` converte arrays em texto antes de enviar, então pelo protocolo não dão erro |
+| `timestamp(p)`, `interval`, `date`, `time` | `0A000` | Só `timestamp` e `timestamptz`, sem precisão informada. Sessão sempre em UTC |
+| Funções de data (`extract`, `date_trunc`, somas com intervalo) | `42883` ou `0A000` | Só `now()` e `CURRENT_TIMESTAMP` |
+| `CREATE INDEX` não único | — | Catalogado, mas não acelera consultas ainda. `UNIQUE` é imposto |
+| `CREATE INDEX` com método, `WHERE`, `INCLUDE`, `DESC` | `0A000` | Só colunas simples em `btree` |
+| `ALTER TABLE` além de `ADD COLUMN` e `ADD CONSTRAINT UNIQUE` | `0A000` | Sem `DROP COLUMN`, `RENAME` ou `ALTER COLUMN` |
+| `DEFAULT` com `now()` numa coluna que não é de data | `42804` | Igual ao Postgres |
 | `submit` e `rowMode: 'array'` do `pg` | `0A000` (só `createKnex`) | Pelo protocolo, o `pg` de verdade é quem trata |
 | Texto inválido em coluna int4 (`'abc'`, `1.5`) | `22P02` | Igual ao Postgres |
 | Erro interno sem SQLSTATE | `XX000` | |
