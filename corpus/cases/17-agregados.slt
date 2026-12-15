@@ -1,0 +1,89 @@
+# Agregações sem GROUP BY: count, max, min e sum. Uma linha só, NULL fora das contas.
+
+statement ok
+CREATE TABLE agg (id int4 PRIMARY KEY, nome text, ativo bool);
+
+statement ok
+INSERT INTO agg VALUES (1, 'a', true), (2, NULL, false), (3, 'c', true);
+
+query I
+SELECT count(*) FROM agg
+----
+3
+
+query I
+SELECT count(nome) FROM agg
+----
+2
+
+query I
+SELECT count(*) FROM agg WHERE ativo
+----
+2
+
+query I
+SELECT max(id) FROM agg
+----
+3
+
+query I
+SELECT min(id) FROM agg
+----
+1
+
+query T
+SELECT max(nome) FROM agg
+----
+c
+
+query I
+SELECT sum(id) FROM agg
+----
+6
+
+# Sem linhas: count dá 0; as demais dão NULL.
+query I
+SELECT count(*) FROM agg WHERE id > 100
+----
+0
+
+query I
+SELECT max(id) FROM agg WHERE id > 100
+----
+NULL
+
+# Nome da coluna e vários itens.
+query II
+SELECT count(*) AS n, max(id) FROM agg
+----
+3	3
+
+# Sem FROM: uma linha.
+query I
+SELECT count(*)
+----
+1
+
+# LIMIT 0 corta a única linha.
+query I
+SELECT count(*) FROM agg LIMIT 0
+----
+
+# Coluna comum junto de agregado sem GROUP BY: 42803.
+statement error 42803
+SELECT id, count(*) FROM agg;
+
+statement error 42803
+SELECT count(*) FROM agg WHERE count(*) > 1;
+
+# Tipos: max de booleano e sum de texto não existem (42883), como no Postgres.
+statement error 42883
+SELECT max(ativo) FROM agg;
+
+statement error 42883
+SELECT sum(nome) FROM agg;
+
+# skip: postgres
+# DISTINCT em agregado ainda não existe.
+statement error 0A000
+SELECT count(DISTINCT id) FROM agg;

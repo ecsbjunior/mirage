@@ -5,7 +5,7 @@ use crate::catalog::{Column, Database, Table, TableName};
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, Probe};
 use crate::plan::{
-    CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement,
+    AggFunc, CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement,
     for_each_expr_mut, visit_mut,
 };
 use crate::session::{SERVER_VERSION, Session};
@@ -576,6 +576,11 @@ fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<Quer
         }
     }
 
+    // Agregação sem GROUP BY: o resultado é uma linha só, calculada sobre as filtradas.
+    if is_aggregate_query(select) {
+        return aggregate_rows(select, table, cols, &selected);
+    }
+
     // 2. Ordenação (ORDER BY). A sort é estável: empates mantêm a ordem de inserção.
     if !select.order_by.is_empty() {
         let mut keyed: Vec<(Vec<Value>, &Vec<Value>)> = Vec::with_capacity(selected.len());
@@ -688,6 +693,12 @@ fn type_label(ty: Option<DataType>) -> &'static str {
 /// Verificação de tipos antes da execução, como o planejador do Postgres faz.
 fn check_select(select: &Select, table: Option<&Table>) -> Result<()> {
     if let Some(f) = &select.filter {
+        if any_node(f, &|e| matches!(e, Expr::Aggregate { .. })) {
+            return Err(Error::new(
+                sqlstate::GROUPING_ERROR,
+                "aggregate functions are not allowed in WHERE",
+            ));
+        }
         expect_boolean(check_expr(f, table)?, "WHERE")?;
     }
     for o in &select.order_by {
@@ -738,7 +749,193 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
             check_expr(expr, table)?;
             Some(DataType::Bool)
         }
+        Expr::Aggregate { func, arg } => check_aggregate(*func, arg.as_deref(), table)?,
     })
+}
+
+/// Tipo do resultado de uma agregação. `count` é `int8`; `max` e `min` herdam o tipo da coluna;
+/// `sum` de `int4` vira `int8`, e de `float8` continua `float8`.
+fn check_aggregate(
+    func: AggFunc,
+    arg: Option<&Expr>,
+    table: Option<&Table>,
+) -> Result<Option<DataType>> {
+    let arg_ty = match arg {
+        Some(a) => check_expr(a, table)?,
+        None if func == AggFunc::Count => return Ok(Some(DataType::Int8)),
+        None => {
+            return Err(Error::new(
+                sqlstate::SYNTAX_ERROR,
+                format!("{}(*) is not valid, only count(*) takes *", func.name()),
+            ));
+        }
+    };
+    if func == AggFunc::Count {
+        return Ok(Some(DataType::Int8));
+    }
+    let Some(ty) = arg_ty else {
+        return Ok(None);
+    };
+    match (func, ty) {
+        (AggFunc::Max | AggFunc::Min, DataType::Bool) => Err(undefined_aggregate(func, ty)),
+        (AggFunc::Max | AggFunc::Min, t) => Ok(Some(t)),
+        (AggFunc::Sum, DataType::Int4) => Ok(Some(DataType::Int8)),
+        (AggFunc::Sum, DataType::Float8) => Ok(Some(DataType::Float8)),
+        (AggFunc::Sum, DataType::Int8) => Err(Error::new(
+            sqlstate::FEATURE_NOT_SUPPORTED,
+            "sum(bigint) precisa de numeric, que ainda não existe no mirage",
+        )),
+        (_, t) => Err(undefined_aggregate(func, t)),
+    }
+}
+
+fn undefined_aggregate(func: AggFunc, ty: DataType) -> Error {
+    Error::new(
+        sqlstate::UNDEFINED_FUNCTION,
+        format!("function {}({}) does not exist", func.name(), ty.name()),
+    )
+}
+
+/// Verdadeiro se algum nó da expressão satisfaz `pred`, descendo nos filhos.
+fn any_node(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
+    if pred(e) {
+        return true;
+    }
+    match e {
+        Expr::Not(x) | Expr::IsNull { expr: x, .. } => any_node(x, pred),
+        Expr::And(a, b) | Expr::Or(a, b) => any_node(a, pred) || any_node(b, pred),
+        Expr::Compare { left, right, .. } => any_node(left, pred) || any_node(right, pred),
+        Expr::Aggregate { arg: Some(a), .. } => any_node(a, pred),
+        _ => false,
+    }
+}
+
+/// Uma consulta é agregada quando alguma coluna da projeção ou do ORDER BY tem agregação.
+fn is_aggregate_query(select: &Select) -> bool {
+    let agregado = |e: &Expr| matches!(e, Expr::Aggregate { .. });
+    select.projection.iter().any(|item| match item {
+        SelectItem::Expr { expr, .. } => any_node(expr, &agregado),
+        SelectItem::Wildcard => false,
+    }) || select.order_by.iter().any(|o| any_node(&o.expr, &agregado))
+}
+
+/// Consulta agregada sem GROUP BY: uma única linha, com um valor por item da projeção.
+fn aggregate_rows(
+    select: &Select,
+    table: Option<&Table>,
+    cols: &[Column],
+    rows: &[&Vec<Value>],
+) -> Result<QueryResult> {
+    if !select.order_by.is_empty() {
+        return unsupported_err_result("ORDER BY com agregado");
+    }
+    let (metas, exprs) = projection(select, table)?;
+    let mut out = Vec::with_capacity(exprs.len());
+    for e in &exprs {
+        out.push(aggregate_item(e, rows, cols)?);
+    }
+    let offset = constant_count(select.offset.as_ref(), "2201X", "OFFSET")?.unwrap_or(0);
+    let limit = constant_count(select.limit.as_ref(), "2201W", "LIMIT")?.unwrap_or(usize::MAX);
+    let linhas: Vec<Vec<Value>> = vec![out].into_iter().skip(offset).take(limit).collect();
+    let n = linhas.len();
+    Ok(QueryResult {
+        columns: metas,
+        rows: linhas,
+        command_tag: format!("SELECT {n}"),
+    })
+}
+
+fn unsupported_err_result<T>(what: &str) -> Result<T> {
+    Err(Error::new(
+        sqlstate::FEATURE_NOT_SUPPORTED,
+        format!("feature not supported: {what}"),
+    ))
+}
+
+/// Um item da projeção numa consulta agregada: uma agregação, ou uma constante.
+fn aggregate_item(e: &Expr, rows: &[&Vec<Value>], cols: &[Column]) -> Result<Value> {
+    if let Expr::Aggregate { func, arg } = e {
+        return aggregate(*func, arg.as_deref(), rows, cols);
+    }
+    if any_node(e, &|x| matches!(x, Expr::Aggregate { .. })) {
+        return unsupported_err_result("expressão sobre agregado");
+    }
+    if any_node(e, &|x| matches!(x, Expr::Column(_))) {
+        return Err(Error::new(
+            sqlstate::GROUPING_ERROR,
+            "column must appear in the GROUP BY clause or be used in an aggregate function",
+        ));
+    }
+    eval(e, &[], &[])
+}
+
+/// Calcula uma agregação sobre as linhas filtradas. NULL não entra em `max`, `min`, `sum` e
+/// `count(expr)`; sobre zero linhas, `count` dá 0 e as demais dão NULL.
+fn aggregate(
+    func: AggFunc,
+    arg: Option<&Expr>,
+    rows: &[&Vec<Value>],
+    cols: &[Column],
+) -> Result<Value> {
+    let Some(arg) = arg else {
+        return Ok(Value::Int8(rows.len() as i64));
+    };
+    let mut valores = Vec::with_capacity(rows.len());
+    for row in rows {
+        let v = eval(arg, row, cols)?;
+        if !v.is_null() {
+            valores.push(v);
+        }
+    }
+    match func {
+        AggFunc::Count => Ok(Value::Int8(valores.len() as i64)),
+        AggFunc::Max | AggFunc::Min => {
+            let mut melhor: Option<Value> = None;
+            for v in valores {
+                melhor = Some(match melhor {
+                    None => v,
+                    Some(atual) => {
+                        let troca = match atual.sql_cmp(&v)? {
+                            Some(Ordering::Less) => func == AggFunc::Max,
+                            Some(Ordering::Greater) => func == AggFunc::Min,
+                            _ => false,
+                        };
+                        if troca { v } else { atual }
+                    }
+                });
+            }
+            Ok(melhor.unwrap_or(Value::Null))
+        }
+        AggFunc::Sum => {
+            if valores.is_empty() {
+                return Ok(Value::Null);
+            }
+            if valores.iter().any(|v| matches!(v, Value::Float8(_))) {
+                let total: f64 = valores
+                    .iter()
+                    .map(|v| match v {
+                        Value::Float8(f) => *f,
+                        Value::Int4(n) => f64::from(*n),
+                        Value::Int8(n) => *n as f64,
+                        _ => 0.0,
+                    })
+                    .sum();
+                return Ok(Value::Float8(total));
+            }
+            let mut total: i64 = 0;
+            for v in &valores {
+                let n = match v {
+                    Value::Int4(n) => i64::from(*n),
+                    Value::Int8(n) => *n,
+                    _ => 0,
+                };
+                total = total.checked_add(n).ok_or_else(|| {
+                    Error::new(sqlstate::NUMERIC_VALUE_OUT_OF_RANGE, "bigint out of range")
+                })?;
+            }
+            Ok(Value::Int8(total))
+        }
+    }
 }
 
 fn expect_boolean(ty: Option<DataType>, context: &str) -> Result<()> {
@@ -787,6 +984,7 @@ fn projection(select: &Select, table: Option<&Table>) -> Result<(Vec<ColumnMeta>
                 let name = match (alias, expr) {
                     (Some(a), _) => a.clone(),
                     (None, Expr::Column(c)) => c.clone(),
+                    (None, Expr::Aggregate { func, .. }) => func.name().to_owned(),
                     (None, _) => "?column?".to_owned(),
                 };
                 metas.push(ColumnMeta {
@@ -852,6 +1050,12 @@ fn default_outside_insert() -> Error {
 fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value> {
     Ok(match expr {
         Expr::Default => return Err(default_outside_insert()),
+        Expr::Aggregate { .. } => {
+            return Err(Error::new(
+                sqlstate::GROUPING_ERROR,
+                "aggregate functions are not allowed here",
+            ));
+        }
         Expr::Column(name) => {
             let idx = cols.iter().position(|c| &c.name == name).ok_or_else(|| {
                 Error::new(

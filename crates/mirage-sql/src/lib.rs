@@ -2,7 +2,7 @@
 
 use mirage_core::catalog::{Column, TableName};
 use mirage_core::error::sqlstate;
-use mirage_core::plan::{Expr, OrderBy, Select, SelectItem, Statement};
+use mirage_core::plan::{AggFunc, Expr, OrderBy, Select, SelectItem, Statement};
 use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
 use sqlparser::ast::{
     self as ast, BinaryOperator, ColumnOption, GroupByExpr, LimitClause, ObjectNamePart,
@@ -406,6 +406,7 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             _ => Expr::Literal(literal(e)?),
         },
         E::Nested(inner) => expr(inner)?,
+        E::Function(f) if is_aggregate_name(f) => aggregate_call(f)?,
         // Funções de sistema sem argumentos, como `version()`. A sessão as resolve.
         E::Function(f) => {
             match &f.args {
@@ -646,6 +647,60 @@ fn set_value(e: &ast::Expr) -> Result<String> {
         },
         _ => unsupported("valor de SET"),
     }
+}
+
+fn is_aggregate_name(f: &ast::Function) -> bool {
+    matches!(
+        f.name.0.as_slice(),
+        [ObjectNamePart::Identifier(id)] if matches!(ident_name(id).as_str(), "count" | "max" | "min" | "sum")
+    )
+}
+
+/// `count(*)`, `count(expr)`, `max(expr)`, `min(expr)` e `sum(expr)`, sem DISTINCT, FILTER ou OVER.
+fn aggregate_call(f: &ast::Function) -> Result<Expr> {
+    use ast::{DuplicateTreatment, FunctionArg, FunctionArgExpr, FunctionArguments};
+    let nome = single_name(&f.name)?;
+    let func = match nome.as_str() {
+        "count" => AggFunc::Count,
+        "max" => AggFunc::Max,
+        "min" => AggFunc::Min,
+        _ => AggFunc::Sum,
+    };
+    if f.filter.is_some() || f.over.is_some() || !f.within_group.is_empty() {
+        return unsupported("FILTER, OVER ou WITHIN GROUP em agregado");
+    }
+    let list = match &f.args {
+        FunctionArguments::List(list) => list,
+        _ => {
+            return Err(Error::new(
+                sqlstate::SYNTAX_ERROR,
+                format!("{nome}() requires an argument"),
+            ));
+        }
+    };
+    if matches!(list.duplicate_treatment, Some(DuplicateTreatment::Distinct)) {
+        return unsupported("DISTINCT em agregado");
+    }
+    if !list.clauses.is_empty() {
+        return unsupported("cláusulas dentro de agregado");
+    }
+    let arg = match list.args.as_slice() {
+        [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] if func == AggFunc::Count => None,
+        [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))] => Some(Box::new(expr(e)?)),
+        [] => {
+            return Err(Error::new(
+                sqlstate::SYNTAX_ERROR,
+                format!("{nome}() requires an argument"),
+            ));
+        }
+        _ => {
+            return Err(Error::new(
+                sqlstate::SYNTAX_ERROR,
+                format!("{nome}(*) is not valid; only count(*) takes *"),
+            ));
+        }
+    };
+    Ok(Expr::Aggregate { func, arg })
 }
 
 fn single_name(name: &ast::ObjectName) -> Result<String> {

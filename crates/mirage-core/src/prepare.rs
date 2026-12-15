@@ -177,6 +177,11 @@ impl Inference {
                 self.walk(right, table, tl);
             }
             Expr::IsNull { expr, .. } => self.walk(expr, table, None),
+            Expr::Aggregate { arg, .. } => {
+                if let Some(a) = arg {
+                    self.walk(a, table, None);
+                }
+            }
         }
     }
 }
@@ -199,6 +204,11 @@ fn substitute(e: &mut Expr, values: &[Value]) {
         }
         Expr::Column(_) | Expr::Literal(_) | Expr::Function(_) | Expr::Default => {}
         Expr::Not(x) | Expr::IsNull { expr: x, .. } => substitute(x, values),
+        Expr::Aggregate { arg, .. } => {
+            if let Some(a) = arg {
+                substitute(a, values);
+            }
+        }
         Expr::And(a, b) | Expr::Or(a, b) => {
             substitute(a, values);
             substitute(b, values);

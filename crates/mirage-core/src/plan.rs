@@ -37,6 +37,32 @@ pub enum Expr {
         expr: Box<Expr>,
         negated: bool,
     },
+    /// Agregação sem `GROUP BY`. `arg` é `None` em `count(*)`.
+    Aggregate {
+        func: AggFunc,
+        arg: Option<Box<Expr>>,
+    },
+}
+
+/// Funções de agregação suportadas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AggFunc {
+    Count,
+    Max,
+    Min,
+    Sum,
+}
+
+impl AggFunc {
+    /// Nome da função como aparece no SQL, que também é o nome padrão da coluna.
+    pub fn name(self) -> &'static str {
+        match self {
+            AggFunc::Count => "count",
+            AggFunc::Max => "max",
+            AggFunc::Min => "min",
+            AggFunc::Sum => "sum",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +203,11 @@ pub(crate) fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     f(e);
     match e {
         Expr::Column(_) | Expr::Literal(_) | Expr::Param(_) | Expr::Function(_) | Expr::Default => {
+        }
+        Expr::Aggregate { arg, .. } => {
+            if let Some(a) = arg {
+                visit_mut(a, f);
+            }
         }
         Expr::Not(x) | Expr::IsNull { expr: x, .. } => visit_mut(x, f),
         Expr::And(a, b) | Expr::Or(a, b) => {
