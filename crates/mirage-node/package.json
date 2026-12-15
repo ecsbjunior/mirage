@@ -12,8 +12,8 @@
     ]
   },
   "scripts": {
-    "build": "napi build --platform --release --output-dir lib",
-    "build:debug": "napi build --platform --output-dir lib",
+    "build": "napi build --platform --release --output-dir lib --js binding.js --dts binding.d.ts",
+    "build:debug": "napi build --platform --output-dir lib --js binding.js --dts binding.d.ts",
     "test": "node --test \"lib/test/*.test.mjs\"",
     "test:wire": "node --test \"lib/test/wire/*.test.mjs\""
   },
@@ -27,6 +27,8 @@
   },
   "files": [
     "lib/index.js",
-    "lib/index.d.ts"
+    "lib/index.d.ts",
+    "lib/binding.js",
+    "lib/binding.d.ts"
   ]
 }
