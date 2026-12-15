@@ -1,0 +1,16 @@
+# Parâmetros sem valor vinculado geram 42P02; literal inteiro é int4
+statement error 42P02
+SELECT $1;
+
+statement error 42P02
+SELECT $2;
+
+query I
+SELECT 2147483647
+----
+2147483647
+
+query I
+SELECT 2147483648
+----
+2147483648

@@ -14,14 +14,20 @@ use sqlparser::parser::Parser;
 /// Faz parsing de um script SQL, traduz cada comando e executa em ordem.
 /// Devolve o resultado de cada comando. Para no primeiro erro.
 pub fn execute(db: &mut Database, session: &mut Session, sql: &str) -> Result<Vec<QueryResult>> {
-    let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql)
-        .map_err(|e| Error::new(sqlstate::SYNTAX_ERROR, e.to_string()))?;
-    let mut results = Vec::with_capacity(statements.len());
-    for stmt in statements {
-        let plan = translate(stmt)?;
+    let mut results = Vec::new();
+    for plan in parse(sql)? {
         results.push(mirage_core::execute(db, session, plan)?);
     }
     Ok(results)
+}
+
+/// Faz o parsing de um script SQL e devolve os comandos já traduzidos para o plano.
+pub fn parse(sql: &str) -> Result<Vec<Statement>> {
+    Parser::parse_sql(&PostgreSqlDialect {}, sql)
+        .map_err(|e| Error::new(sqlstate::SYNTAX_ERROR, e.to_string()))?
+        .into_iter()
+        .map(translate)
+        .collect()
 }
 
 /// Traduz um comando da AST do sqlparser para o plano do core.
@@ -146,7 +152,7 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             let rows = values
                 .rows
                 .iter()
-                .map(|row| row.content.iter().map(literal).collect::<Result<Vec<_>>>())
+                .map(|row| row.content.iter().map(expr).collect::<Result<Vec<_>>>())
                 .collect::<Result<Vec<_>>>()?;
             Ok(Statement::Insert {
                 table: table_name(name)?,
@@ -198,8 +204,8 @@ fn translate_query(q: ast::Query) -> Result<Statement> {
                 return unsupported("LIMIT ... BY");
             }
             (
-                limit.as_ref().map(count).transpose()?,
-                offset.as_ref().map(|o| count(&o.value)).transpose()?,
+                limit.as_ref().map(expr).transpose()?,
+                offset.as_ref().map(|o| expr(&o.value)).transpose()?,
             )
         }
         Some(LimitClause::OffsetCommaLimit { .. }) => {
@@ -279,8 +285,22 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
     use ast::Expr as E;
     Ok(match e {
         E::Identifier(id) => Expr::Column(ident_name(id)),
-        E::Value(_) => Expr::Literal(literal(e)?),
+        E::Value(vws) => match &vws.value {
+            ast::Value::Placeholder(p) => Expr::Param(param_index(p)?),
+            _ => Expr::Literal(literal(e)?),
+        },
         E::Nested(inner) => expr(inner)?,
+        // Menos unário sobre número literal, por exemplo `-1`.
+        E::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr: inner,
+        } => match inner.as_ref() {
+            E::Value(vws) => match &vws.value {
+                ast::Value::Number(text, _) => Expr::Literal(number_value(&format!("-{text}"))?),
+                _ => return unsupported("menos unário sobre algo que não é número"),
+            },
+            _ => return unsupported("menos unário sobre expressão"),
+        },
         E::UnaryOp {
             op: UnaryOperator::Not,
             expr: inner,
@@ -325,22 +345,34 @@ fn literal(e: &ast::Expr) -> Result<Value> {
         ast::Value::Null => Value::Null,
         ast::Value::Boolean(b) => Value::Bool(*b),
         ast::Value::SingleQuotedString(s) => Value::Text(s.clone()),
-        ast::Value::Number(text, _) => match text.parse::<i64>() {
-            Ok(n) => Value::Int8(n),
-            Err(_) => text
-                .parse::<f64>()
-                .map(Value::Float8)
-                .map_err(|_| unsupported_err(&format!("número inválido: {text}")))?,
-        },
+        ast::Value::Number(text, _) => number_value(text)?,
         _ => return unsupported("tipo de literal"),
     })
 }
 
-/// Valor de `LIMIT`/`OFFSET`: inteiro não negativo.
-fn count(e: &ast::Expr) -> Result<u64> {
-    match literal(e)? {
-        Value::Int8(n) => u64::try_from(n).map_err(|_| unsupported_err("LIMIT/OFFSET negativo")),
-        _ => unsupported("LIMIT/OFFSET não inteiro"),
+/// Número como no Postgres: inteiro que cabe em 32 bits é int4; senão int8; senão float8.
+fn number_value(text: &str) -> Result<Value> {
+    match text.parse::<i64>() {
+        Ok(n) => Ok(match i32::try_from(n) {
+            Ok(n) => Value::Int4(n),
+            Err(_) => Value::Int8(n),
+        }),
+        Err(_) => text
+            .parse::<f64>()
+            .map(Value::Float8)
+            .map_err(|_| unsupported_err(&format!("número inválido: {text}"))),
+    }
+}
+
+/// Índice de um parâmetro `$n`. `?`, `$0` e `$abc` são erro de sintaxe.
+fn param_index(p: &str) -> Result<usize> {
+    let digits = p.strip_prefix('$').unwrap_or("");
+    match digits.parse::<usize>() {
+        Ok(n) if n >= 1 && digits.bytes().all(|b| b.is_ascii_digit()) => Ok(n),
+        _ => Err(Error::new(
+            sqlstate::SYNTAX_ERROR,
+            format!("syntax error at or near \"{p}\""),
+        )),
     }
 }
 

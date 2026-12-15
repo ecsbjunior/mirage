@@ -97,7 +97,7 @@ fn select_sem_from_e_alias() {
     let mut s = Session::new();
     let r = execute(&mut db, &mut s, "SELECT 1 AS um;").unwrap();
     assert_eq!(r[0].columns[0].name, "um");
-    assert_eq!(r[0].rows, vec![vec![Value::Int8(1)]]);
+    assert_eq!(r[0].rows, vec![vec![Value::Int4(1)]]);
 }
 
 #[test]

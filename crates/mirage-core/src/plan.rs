@@ -19,6 +19,8 @@ pub enum Expr {
     /// Referência a coluna, já normalizada (identificadores sem aspas em minúsculas).
     Column(String),
     Literal(Value),
+    /// Parâmetro `$n` (1-based). Sem valor vinculado, a avaliação gera `42P02`.
+    Param(usize),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
@@ -51,8 +53,9 @@ pub struct Select {
     pub projection: Vec<SelectItem>,
     pub filter: Option<Expr>,
     pub order_by: Vec<OrderBy>,
-    pub limit: Option<u64>,
-    pub offset: Option<u64>,
+    /// Expressões constantes, avaliadas antes de ler as linhas.
+    pub limit: Option<Expr>,
+    pub offset: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,7 +79,8 @@ pub enum Statement {
         table: TableName,
         /// Lista de colunas explícita; `None` significa todas, na ordem da tabela.
         columns: Option<Vec<String>>,
-        rows: Vec<Vec<Value>>,
+        /// Expressões por linha; são avaliadas antes de qualquer escrita.
+        rows: Vec<Vec<Expr>>,
     },
     Select(Select),
 }

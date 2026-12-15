@@ -5,7 +5,7 @@ import { Mirage } from '../index.js';
 test('SELECT 1 retorna uma linha', () => {
   const db = new Mirage();
   const r = db.query('SELECT 1 AS um;');
-  assert.deepEqual(r.rows, [{ um: '1' }]);
+  assert.deepEqual(r.rows, [{ um: 1 }]);
   assert.equal(r.rowCount, 1);
   assert.equal(r.command, 'SELECT 1');
 });

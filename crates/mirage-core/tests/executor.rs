@@ -24,6 +24,10 @@ fn usuarios() -> Statement {
 }
 
 fn insert(rows: Vec<Vec<Value>>) -> Statement {
+    let rows = rows
+        .into_iter()
+        .map(|r| r.into_iter().map(Expr::Literal).collect())
+        .collect();
     Statement::Insert {
         table: TableName::unqualified("usuarios"),
         columns: None,
@@ -266,7 +270,7 @@ fn insert_com_lista_de_colunas_preenche_null() {
         Statement::Insert {
             table: TableName::unqualified("usuarios"),
             columns: Some(vec!["id".into()]),
-            rows: vec![vec![Value::Int4(7)]],
+            rows: vec![vec![Expr::Literal(Value::Int4(7))]],
         },
     )
     .unwrap();
@@ -380,8 +384,8 @@ fn limit_e_offset_janelam_o_resultado() {
             }],
             filter: None,
             order_by: vec![],
-            limit: Some(2),
-            offset: Some(1),
+            limit: Some(Expr::Literal(Value::Int4(2))),
+            offset: Some(Expr::Literal(Value::Int4(1))),
         }),
     )
     .unwrap();

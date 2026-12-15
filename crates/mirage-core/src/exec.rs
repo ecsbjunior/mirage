@@ -74,9 +74,17 @@ fn insert(
     session: &Session,
     table_name: &TableName,
     columns: Option<&[String]>,
-    rows: Vec<Vec<Value>>,
+    rows: Vec<Vec<Expr>>,
 ) -> Result<usize> {
     let path = session.search_path();
+    let rows = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|e| eval(e, &[], &[]))
+                .collect::<Result<Vec<Value>>>()
+        })
+        .collect::<Result<Vec<_>>>()?;
     // Valida tudo antes de escrever: se uma linha falha, nenhuma é inserida.
     let built = {
         let table = db.table(table_name, path)?;
@@ -210,10 +218,8 @@ fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<Quer
     }
 
     // 3. OFFSET e LIMIT.
-    let offset = usize::try_from(select.offset.unwrap_or(0)).unwrap_or(usize::MAX);
-    let limit = select
-        .limit
-        .map_or(usize::MAX, |l| usize::try_from(l).unwrap_or(usize::MAX));
+    let offset = constant_count(select.offset.as_ref(), "2201X", "OFFSET")?.unwrap_or(0);
+    let limit = constant_count(select.limit.as_ref(), "2201W", "LIMIT")?.unwrap_or(usize::MAX);
     let window = selected.into_iter().skip(offset).take(limit);
 
     // 4. Projeção.
@@ -233,6 +239,35 @@ fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<Quer
         rows,
         command_tag: format!("SELECT {n}"),
     })
+}
+
+/// Avalia `LIMIT`/`OFFSET`: `None` quando ausente ou `NULL`; erro se negativo ou não inteiro.
+fn constant_count(
+    e: Option<&Expr>,
+    negative_code: &'static str,
+    what: &str,
+) -> Result<Option<usize>> {
+    let Some(e) = e else { return Ok(None) };
+    match eval(e, &[], &[])? {
+        Value::Null => Ok(None),
+        Value::Int4(n) if n >= 0 => Ok(Some(n as usize)),
+        Value::Int8(n) if n >= 0 => Ok(Some(usize::try_from(n).unwrap_or(usize::MAX))),
+        Value::Int4(_) | Value::Int8(_) => Err(Error::new(
+            negative_code,
+            format!("{what} must not be negative"),
+        )),
+        other => Err(Error::new(
+            sqlstate::DATATYPE_MISMATCH,
+            format!(
+                "argument of {what} must be type bigint, not type {}",
+                type_label(other.data_type())
+            ),
+        )),
+    }
+}
+
+fn type_label(ty: Option<DataType>) -> &'static str {
+    ty.map_or("unknown", DataType::name)
 }
 
 /// Verificação de tipos antes da execução, como o planejador do Postgres faz.
@@ -256,6 +291,8 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
     Ok(match expr {
         Expr::Column(name) => Some(column(name, table)?.ty),
         Expr::Literal(v) => v.data_type(),
+        // Tipo do parâmetro só é conhecido com o bind (etapa 2).
+        Expr::Param(_) => None,
         Expr::Not(e) => {
             expect_boolean(check_expr(e, table)?, "NOT")?;
             Some(DataType::Bool)
@@ -397,6 +434,9 @@ fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value> {
             row[idx].clone()
         }
         Expr::Literal(v) => v.clone(),
+        Expr::Param(n) => {
+            return Err(Error::new("42P02", format!("there is no parameter ${n}")));
+        }
         Expr::Not(e) => match truth(&eval(e, row, cols)?) {
             Some(b) => Value::Bool(!b),
             None => Value::Null,
