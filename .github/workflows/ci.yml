@@ -9,6 +9,8 @@ on:
 
 jobs:
   rust:
+    # O agendamento é só para o knex-latest.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +22,8 @@ jobs:
       - run: cargo test --workspace
 
   node:
+    # O agendamento é só para o knex-latest.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +41,8 @@ jobs:
         working-directory: crates/mirage-node
 
   wire:
+    # O agendamento é só para o knex-latest.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +60,8 @@ jobs:
         working-directory: crates/mirage-node
 
   fidelity:
+    # O agendamento é só para o knex-latest.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     services:
       postgres:
