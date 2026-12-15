@@ -165,4 +165,38 @@ function criarDriver(mirage) {
   return { Client };
 }
 
-module.exports = { criarDriver, prepararValor, resultadoDoPg };
+/**
+ * Cliente do knex que usa o driver em memória de `mirage`. Carrega o knex só quando é chamado,
+ * então `require('mirage')` sozinho não puxa o knex. Ver ADR 0003, decisão 2.
+ */
+function criarClienteKnex(mirage) {
+  // Caminho interno do knex: ver o item "Plano B" do ADR 0003 se ele fechar esse caminho.
+  const ClientePG = require('knex/lib/dialects/postgres');
+  const { Client } = criarDriver(mirage);
+
+  class MirageKnexClient extends ClientePG {
+    _driver() {
+      return { Client };
+    }
+
+    // `.timeout(ms, { cancel: true })` lança ao montar a consulta, em vez de mandar
+    // pg_cancel_backend, que o mirage não tem.
+    get canCancelQuery() {
+      return false;
+    }
+
+    // Streams dependem de pg-query-stream, que não existe no caminho em memória.
+    // Contrato do knex: o erro sai pelo próprio stream, e a promise resolve.
+    _stream(connection, obj, stream) {
+      const err = erroSemSuporte(
+        'stream() não é suportado no caminho em memória (use createKnex com o protocolo ou consulte em lotes)'
+      );
+      setImmediate(() => stream.emit('error', err));
+      return Promise.resolve();
+    }
+  }
+
+  return MirageKnexClient;
+}
+
+module.exports = { criarDriver, criarClienteKnex, prepararValor, resultadoDoPg };

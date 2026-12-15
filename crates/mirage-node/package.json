@@ -29,6 +29,15 @@
     "lib/index.js",
     "lib/index.d.ts",
     "lib/binding.js",
-    "lib/binding.d.ts"
-  ]
+    "lib/binding.d.ts",
+    "lib/knex.js"
+  ],
+  "peerDependencies": {
+    "knex": ">=3.3.0 <4"
+  },
+  "peerDependenciesMeta": {
+    "knex": {
+      "optional": true
+    }
+  }
 }
