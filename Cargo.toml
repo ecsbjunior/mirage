@@ -1,6 +1,19 @@
-[package]
-name = "mirage"
+[workspace]
+members = ["crates/mirage-core", "crates/mirage-sql"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+publish = false
 
-[dependencies]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+mirage-core = { path = "crates/mirage-core" }
+sqlparser = "0.64"
