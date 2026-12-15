@@ -1,0 +1,221 @@
+//! Preparação de comandos com parâmetros `$n`: inferência de tipos e `bind`.
+//!
+//! Os tipos dos parâmetros são fixados no `prepare`, como no Postgres. A ordem da
+//! regra é: tipo declarado; coluna alvo do `INSERT`; o outro lado de uma comparação;
+//! `int8` em `LIMIT`/`OFFSET`; `bool` em `NOT`/`AND`/`OR`; senão `text`.
+
+use std::collections::BTreeMap;
+
+use crate::catalog::{Database, Table};
+use crate::error::{Error, Result, sqlstate};
+use crate::plan::{Expr, SelectItem, Statement};
+use crate::session::Session;
+use crate::types::{DataType, Value};
+
+/// Comando preparado: a forma original, com `$n`, e o tipo de cada parâmetro.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prepared {
+    pub stmt: Statement,
+    /// `param_types[i]` é o tipo de `$(i+1)`.
+    pub param_types: Vec<DataType>,
+}
+
+/// Prepara um comando. `declared` traz os tipos informados pelo cliente (`None` = a inferir).
+pub fn prepare(
+    db: &Database,
+    session: &Session,
+    stmt: Statement,
+    declared: &[Option<DataType>],
+) -> Result<Prepared> {
+    let path = session.search_path();
+    let mut inf = Inference::default();
+
+    match &stmt {
+        Statement::Select(s) => {
+            let table = match &s.from {
+                Some(name) => Some(db.table(name, path)?),
+                None => None,
+            };
+            if let Some(f) = &s.filter {
+                inf.walk(f, table, Some(DataType::Bool));
+            }
+            for o in &s.order_by {
+                inf.walk(&o.expr, table, None);
+            }
+            for item in &s.projection {
+                if let SelectItem::Expr { expr, .. } = item {
+                    inf.walk(expr, table, None);
+                }
+            }
+            if let Some(l) = &s.limit {
+                inf.walk(l, table, Some(DataType::Int8));
+            }
+            if let Some(o) = &s.offset {
+                inf.walk(o, table, Some(DataType::Int8));
+            }
+        }
+        Statement::Insert {
+            table: name,
+            columns,
+            rows,
+        } => {
+            let table = db.table(name, path)?;
+            let targets: Vec<Option<DataType>> = match columns {
+                None => table.columns.iter().map(|c| Some(c.ty)).collect(),
+                Some(names) => names
+                    .iter()
+                    .map(|n| table.column_index(n).map(|i| table.columns[i].ty))
+                    .collect(),
+            };
+            for row in rows {
+                for (i, e) in row.iter().enumerate() {
+                    inf.walk(e, None, targets.get(i).copied().flatten());
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let count = inf.max.max(declared.len());
+    let mut param_types = Vec::with_capacity(count);
+    for n in 1..=count {
+        let declared_ty = declared.get(n - 1).copied().flatten();
+        let hints = inf.hints.get(&n).map(Vec::as_slice).unwrap_or(&[]);
+        let ty = match declared_ty {
+            Some(t) => t,
+            None => hints.first().copied().unwrap_or(DataType::Text),
+        };
+        if hints.iter().any(|h| !compatible(*h, ty)) {
+            return Err(Error::new(
+                sqlstate::INCONSISTENT_TYPES,
+                format!("inconsistent types deduced for parameter ${n}"),
+            ));
+        }
+        param_types.push(ty);
+    }
+
+    Ok(Prepared { stmt, param_types })
+}
+
+/// Substitui os parâmetros pelos valores. Exige a quantidade exata de valores (`08P01`).
+pub fn bind(prepared: &Prepared, values: Vec<Value>) -> Result<Statement> {
+    let expected = prepared.param_types.len();
+    if values.len() != expected {
+        return Err(Error::new(
+            sqlstate::PROTOCOL_VIOLATION,
+            format!(
+                "bind message supplies {} parameters, but prepared statement requires {expected}",
+                values.len()
+            ),
+        ));
+    }
+    let values = values
+        .into_iter()
+        .zip(&prepared.param_types)
+        .map(|(v, ty)| v.coerce_to(*ty))
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut stmt = prepared.stmt.clone();
+    for_each_expr_mut(&mut stmt, &mut |e| substitute(e, &values));
+    Ok(stmt)
+}
+
+/// Dois tipos podem ser o mesmo parâmetro: iguais, ou ambos numéricos.
+fn compatible(a: DataType, b: DataType) -> bool {
+    let numeric = |t: DataType| matches!(t, DataType::Int4 | DataType::Int8 | DataType::Float8);
+    a == b || (numeric(a) && numeric(b))
+}
+
+#[derive(Default)]
+struct Inference {
+    hints: BTreeMap<usize, Vec<DataType>>,
+    max: usize,
+}
+
+impl Inference {
+    /// Percorre uma expressão. `expect` é o tipo que o contexto exige dela, se houver.
+    fn walk(&mut self, e: &Expr, table: Option<&Table>, expect: Option<DataType>) {
+        match e {
+            Expr::Param(n) => {
+                self.max = self.max.max(*n);
+                if let Some(t) = expect {
+                    self.hints.entry(*n).or_default().push(t);
+                }
+            }
+            Expr::Column(_) | Expr::Literal(_) => {}
+            Expr::Not(x) => self.walk(x, table, Some(DataType::Bool)),
+            Expr::And(a, b) | Expr::Or(a, b) => {
+                self.walk(a, table, Some(DataType::Bool));
+                self.walk(b, table, Some(DataType::Bool));
+            }
+            Expr::Compare { left, right, .. } => {
+                let (tl, tr) = (static_type(left, table), static_type(right, table));
+                self.walk(left, table, tr);
+                self.walk(right, table, tl);
+            }
+            Expr::IsNull { expr, .. } => self.walk(expr, table, None),
+        }
+    }
+}
+
+/// Tipo estático de um lado de comparação, quando ele é conhecido sem executar.
+fn static_type(e: &Expr, table: Option<&Table>) -> Option<DataType> {
+    match e {
+        Expr::Column(name) => table.and_then(|t| t.column_index(name).map(|i| t.columns[i].ty)),
+        Expr::Literal(v) => v.data_type(),
+        _ => None,
+    }
+}
+
+/// Aplica `f` a cada expressão de topo do comando, em profundidade.
+fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
+    match stmt {
+        Statement::Select(s) => {
+            if let Some(e) = &mut s.filter {
+                f(e);
+            }
+            for o in &mut s.order_by {
+                f(&mut o.expr);
+            }
+            for item in &mut s.projection {
+                if let SelectItem::Expr { expr, .. } = item {
+                    f(expr);
+                }
+            }
+            if let Some(e) = &mut s.limit {
+                f(e);
+            }
+            if let Some(e) = &mut s.offset {
+                f(e);
+            }
+        }
+        Statement::Insert { rows, .. } => {
+            for row in rows {
+                for e in row {
+                    f(e);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Troca `$n` por `Literal(values[n-1])`, em profundidade.
+fn substitute(e: &mut Expr, values: &[Value]) {
+    match e {
+        Expr::Param(n) => {
+            let v = values[*n - 1].clone();
+            *e = Expr::Literal(v);
+        }
+        Expr::Column(_) | Expr::Literal(_) => {}
+        Expr::Not(x) | Expr::IsNull { expr: x, .. } => substitute(x, values),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            substitute(a, values);
+            substitute(b, values);
+        }
+        Expr::Compare { left, right, .. } => {
+            substitute(left, values);
+            substitute(right, values);
+        }
+    }
+}

@@ -95,6 +95,11 @@ impl Value {
         }
     }
 
+    /// Valor a partir do texto do protocolo, já no tipo pedido (`'1'` para `int4` vira `1`).
+    pub fn from_text(ty: DataType, s: &str) -> Result<Value> {
+        Value::Text(s.to_owned()).coerce_to(ty)
+    }
+
     /// Texto como o Postgres exibe no protocolo: `None` para `NULL`, booleanos como `t`/`f`.
     pub fn to_text(&self) -> Option<String> {
         match self {

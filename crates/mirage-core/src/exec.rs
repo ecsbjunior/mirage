@@ -49,6 +49,23 @@ pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Res
     }
 }
 
+/// Metadados das colunas de um comando, sem executá-lo e sem ler linhas.
+/// Comandos sem linhas devolvem vazio. Erros de coluna e de tipo aparecem aqui,
+/// como no `Describe` do Postgres.
+pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Vec<ColumnMeta>> {
+    match stmt {
+        Statement::Select(select) => {
+            let table = match &select.from {
+                Some(name) => Some(db.table(name, session.search_path())?),
+                None => None,
+            };
+            check_select(select, table)?;
+            Ok(projection(select, table)?.0)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
 fn command(tag: &str) -> QueryResult {
     QueryResult {
         columns: Vec::new(),

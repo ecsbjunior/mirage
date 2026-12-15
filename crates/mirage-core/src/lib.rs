@@ -6,12 +6,14 @@ pub mod catalog;
 pub mod error;
 pub mod exec;
 pub mod plan;
+pub mod prepare;
 pub mod session;
 pub mod types;
 
 pub use catalog::{Column, Database, Schema, Table, TableName};
 pub use error::{Error, Result};
-pub use exec::execute;
+pub use exec::{describe, execute};
 pub use plan::{CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement};
+pub use prepare::{Prepared, bind, prepare};
 pub use session::Session;
 pub use types::{DataType, Value};

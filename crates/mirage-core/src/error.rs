@@ -15,6 +15,9 @@ pub mod sqlstate {
     pub const DUPLICATE_COLUMN: &str = "42701";
     pub const DATATYPE_MISMATCH: &str = "42804";
     pub const SYNTAX_ERROR: &str = "42601";
+    pub const INCONSISTENT_TYPES: &str = "42P08";
+    pub const PROTOCOL_VIOLATION: &str = "08P01";
+    pub const UNDEFINED_PARAMETER: &str = "42P02";
     pub const FEATURE_NOT_SUPPORTED: &str = "0A000";
 }
 
