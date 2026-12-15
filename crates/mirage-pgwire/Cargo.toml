@@ -1,0 +1,20 @@
+[package]
+name = "mirage-pgwire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mirage-core.workspace = true
+mirage-sql.workspace = true
+pgwire.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+postgres.workspace = true
