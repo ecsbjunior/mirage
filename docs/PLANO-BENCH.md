@@ -96,7 +96,7 @@ Cenários que alteram o estado usam banco novo em cada rodada. A leitura só con
 | C5-S | testes em série, schema por teste (T=100) | `createSchema`, `createKnex({searchPath})`, tabela, inserir, consultar, `dropSchema(..., cascade)` | ids 5 a 9 |
 
 **Achados da sondagem (2026-12-15), que mudam o plano:**
-- C4 (update/delete): mirage dá `0A000` ("comando SQL"); pg-mem funciona. C4 fica fora da comparação até o mirage ganhar esses comandos. Rodar o portão de novo basta quando isso acontecer.
+- C4 (update/delete): mirage dava `0A000` ("comando SQL") até os commits `0ea9ae4`…`84bab6f`. Desde então roda e é comparado (medição em `bench/resultados/dml.md`): C4-U ~70 ms e C4-D ~86 ms no mirage, contra ~770 e ~560 ms no pg-mem.
 - `count(*)`: mirage `0A000`; pg-mem funciona. Por isso a contagem é `.length` em JS.
 - `drop schema ... cascade`: pg-mem **não faz parse**. Então C5-S fica fora da comparação até o pg-mem aceitar; C5-B é a versão comparável.
 - O mirage aceita `create table` com PK, `set search_path`, `create schema`, `drop schema cascade` e lote de 2000 linhas (testado).

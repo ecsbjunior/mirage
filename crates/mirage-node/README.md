@@ -146,4 +146,4 @@ O que sai, em `bench/resultados/` (ignorado pelo git):
 
 - Mede o caminho em processo (knex), não o protocolo, nem o PostgreSQL real.
 - Não mede concorrência nem volumes acima de 10.000 linhas.
-- Só o subconjunto comum às duas bibliotecas. Hoje o C4 (update e delete) fica de fora porque o mirage ainda não tem esses comandos, e o C5-S (schema por teste) porque o pg-mem não aceita `drop schema ... cascade`. Quando uma das duas ganhar o comando, basta rodar de novo.
+- Só o subconjunto comum às duas bibliotecas. O C5-S (schema por teste) fica de fora porque o pg-mem não aceita `drop schema ... cascade`. Quando uma das duas ganhar o comando, basta rodar de novo.
