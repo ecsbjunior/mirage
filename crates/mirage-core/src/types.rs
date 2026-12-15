@@ -1,0 +1,258 @@
+use std::cmp::Ordering;
+
+use crate::error::{Error, Result, sqlstate};
+
+/// Tipos SQL suportados no MVP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataType {
+    Int4,
+    Int8,
+    Float8,
+    Text,
+    Bool,
+}
+
+impl DataType {
+    /// Nome do tipo como o Postgres exibe.
+    pub fn name(self) -> &'static str {
+        match self {
+            DataType::Int4 => "integer",
+            DataType::Int8 => "bigint",
+            DataType::Float8 => "double precision",
+            DataType::Text => "text",
+            DataType::Bool => "boolean",
+        }
+    }
+}
+
+/// Valor de uma célula. `Null` é o único valor sem tipo.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Null,
+    Int4(i32),
+    Int8(i64),
+    Float8(f64),
+    Text(String),
+    Bool(bool),
+}
+
+impl Value {
+    pub fn data_type(&self) -> Option<DataType> {
+        match self {
+            Value::Null => None,
+            Value::Int4(_) => Some(DataType::Int4),
+            Value::Int8(_) => Some(DataType::Int8),
+            Value::Float8(_) => Some(DataType::Float8),
+            Value::Text(_) => Some(DataType::Text),
+            Value::Bool(_) => Some(DataType::Bool),
+        }
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Value::Null)
+    }
+
+    /// Converte o valor para o tipo de uma coluna, como em uma atribuição (`INSERT`).
+    pub fn coerce_to(self, ty: DataType) -> Result<Value> {
+        if self.is_null() {
+            return Ok(Value::Null);
+        }
+        match (self, ty) {
+            (v @ Value::Int4(_), DataType::Int4) => Ok(v),
+            (Value::Int4(v), DataType::Int8) => Ok(Value::Int8(i64::from(v))),
+            (Value::Int4(v), DataType::Float8) => Ok(Value::Float8(f64::from(v))),
+
+            (v @ Value::Int8(_), DataType::Int8) => Ok(v),
+            (Value::Int8(v), DataType::Int4) => i32::try_from(v).map(Value::Int4).map_err(|_| {
+                Error::new(sqlstate::NUMERIC_VALUE_OUT_OF_RANGE, "integer out of range")
+            }),
+            (Value::Int8(v), DataType::Float8) => Ok(Value::Float8(v as f64)),
+
+            (v @ Value::Float8(_), DataType::Float8) => Ok(v),
+
+            (v @ Value::Text(_), DataType::Text) => Ok(v),
+            (v @ Value::Bool(_), DataType::Bool) => Ok(v),
+
+            (Value::Text(s), DataType::Int4) => parse_text(&s, DataType::Int4).and_then(|n| {
+                i32::try_from(n)
+                    .map(Value::Int4)
+                    .map_err(|_| out_of_range())
+            }),
+            (Value::Text(s), DataType::Int8) => parse_text(&s, DataType::Int8).map(Value::Int8),
+            (Value::Text(s), DataType::Float8) => s
+                .trim()
+                .parse::<f64>()
+                .map(Value::Float8)
+                .map_err(|_| invalid_text(&s, DataType::Float8)),
+            (Value::Text(s), DataType::Bool) => parse_bool(&s)
+                .map(Value::Bool)
+                .ok_or_else(|| invalid_text(&s, DataType::Bool)),
+
+            (v, ty) => Err(mismatch(v.data_type(), ty)),
+        }
+    }
+
+    /// Texto como o Postgres exibe no protocolo: `None` para `NULL`, booleanos como `t`/`f`.
+    pub fn to_text(&self) -> Option<String> {
+        match self {
+            Value::Null => None,
+            Value::Int4(v) => Some(v.to_string()),
+            Value::Int8(v) => Some(v.to_string()),
+            Value::Float8(v) => Some(v.to_string()),
+            Value::Text(s) => Some(s.clone()),
+            Value::Bool(true) => Some("t".to_owned()),
+            Value::Bool(false) => Some("f".to_owned()),
+        }
+    }
+
+    /// Comparação SQL. Retorna `None` (desconhecido) quando algum lado é `NULL`.
+    pub fn sql_cmp(&self, other: &Value) -> Result<Option<Ordering>> {
+        use Value::*;
+        Ok(match (self, other) {
+            (Null, _) | (_, Null) => None,
+            (Int4(a), Int4(b)) => Some(a.cmp(b)),
+            (Int4(_) | Int8(_), Int4(_) | Int8(_)) => Some(as_i64(self).cmp(&as_i64(other))),
+            (Int4(_) | Int8(_) | Float8(_), Int4(_) | Int8(_) | Float8(_)) => {
+                Some(as_f64(self).total_cmp(&as_f64(other)))
+            }
+            (Text(a), Text(b)) => Some(a.cmp(b)),
+            (Bool(a), Bool(b)) => Some(a.cmp(b)),
+            (a, b) => {
+                return Err(Error::new(
+                    sqlstate::UNDEFINED_FUNCTION,
+                    format!(
+                        "operator does not exist: {} = {}",
+                        type_label(a.data_type()),
+                        type_label(b.data_type())
+                    ),
+                ));
+            }
+        })
+    }
+}
+
+fn as_i64(v: &Value) -> i64 {
+    match v {
+        Value::Int4(n) => i64::from(*n),
+        Value::Int8(n) => *n,
+        _ => unreachable!("as_i64 chamado com tipo não inteiro"),
+    }
+}
+
+fn as_f64(v: &Value) -> f64 {
+    match v {
+        Value::Int4(n) => f64::from(*n),
+        Value::Int8(n) => *n as f64,
+        Value::Float8(n) => *n,
+        _ => unreachable!("as_f64 chamado com tipo não numérico"),
+    }
+}
+
+fn type_label(ty: Option<DataType>) -> &'static str {
+    ty.map_or("unknown", DataType::name)
+}
+
+fn out_of_range() -> Error {
+    Error::new(sqlstate::NUMERIC_VALUE_OUT_OF_RANGE, "integer out of range")
+}
+
+fn invalid_text(s: &str, ty: DataType) -> Error {
+    Error::new(
+        sqlstate::INVALID_TEXT_REPRESENTATION,
+        format!("invalid input syntax for type {}: \"{}\"", ty.name(), s),
+    )
+}
+
+fn mismatch(from: Option<DataType>, to: DataType) -> Error {
+    Error::new(
+        sqlstate::DATATYPE_MISMATCH,
+        format!(
+            "column is of type {} but expression is of type {}",
+            to.name(),
+            type_label(from)
+        ),
+    )
+}
+
+fn parse_text(s: &str, ty: DataType) -> Result<i64> {
+    s.trim().parse::<i64>().map_err(|_| invalid_text(s, ty))
+}
+
+fn parse_bool(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "t" | "true" | "y" | "yes" | "on" | "1" => Some(true),
+        "f" | "false" | "n" | "no" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coerce_texto_para_inteiro() {
+        assert_eq!(
+            Value::Text(" 42 ".into())
+                .coerce_to(DataType::Int4)
+                .unwrap(),
+            Value::Int4(42)
+        );
+    }
+
+    #[test]
+    fn coerce_texto_invalido_gera_22p02() {
+        let err = Value::Text("abc".into())
+            .coerce_to(DataType::Int4)
+            .unwrap_err();
+        assert_eq!(err.code(), "22P02");
+    }
+
+    #[test]
+    fn overflow_int4_gera_22003() {
+        let err = Value::Int8(i64::from(i32::MAX) + 1)
+            .coerce_to(DataType::Int4)
+            .unwrap_err();
+        assert_eq!(err.code(), "22003");
+    }
+
+    #[test]
+    fn bool_para_texto_gera_42804() {
+        let err = Value::Bool(true).coerce_to(DataType::Text).unwrap_err();
+        assert_eq!(err.code(), "42804");
+    }
+
+    #[test]
+    fn null_aceita_qualquer_tipo() {
+        assert_eq!(Value::Null.coerce_to(DataType::Bool).unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn null_comparado_resulta_em_desconhecido() {
+        assert_eq!(Value::Null.sql_cmp(&Value::Null).unwrap(), None);
+        assert_eq!(Value::Int4(1).sql_cmp(&Value::Null).unwrap(), None);
+    }
+
+    #[test]
+    fn inteiros_de_tamanhos_diferentes_comparam_numericamente() {
+        assert_eq!(
+            Value::Int4(2).sql_cmp(&Value::Int8(2)).unwrap(),
+            Some(Ordering::Equal)
+        );
+    }
+
+    #[test]
+    fn comparacao_de_tipos_incompativeis_gera_42883() {
+        let err = Value::Int4(1)
+            .sql_cmp(&Value::Text("1".into()))
+            .unwrap_err();
+        assert_eq!(err.code(), "42883");
+    }
+
+    #[test]
+    fn texto_de_booleano_segue_postgres() {
+        assert_eq!(Value::Bool(true).to_text().as_deref(), Some("t"));
+        assert_eq!(Value::Bool(false).to_text().as_deref(), Some("f"));
+        assert_eq!(Value::Null.to_text(), None);
+    }
+}

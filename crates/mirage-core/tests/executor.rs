@@ -1,0 +1,409 @@
+use mirage_core::{
+    CmpOp, Column, DataType, Database, Expr, OrderBy, Select, SelectItem, Statement, TableName,
+    Value, execute,
+};
+
+fn col(name: &str, ty: DataType, not_null: bool) -> Column {
+    Column {
+        name: name.into(),
+        ty,
+        not_null,
+    }
+}
+
+fn usuarios() -> Statement {
+    Statement::CreateTable {
+        name: TableName::unqualified("usuarios"),
+        columns: vec![
+            col("id", DataType::Int4, true),
+            col("nome", DataType::Text, false),
+            col("ativo", DataType::Bool, false),
+        ],
+        if_not_exists: false,
+    }
+}
+
+fn insert(rows: Vec<Vec<Value>>) -> Statement {
+    Statement::Insert {
+        table: TableName::unqualified("usuarios"),
+        columns: None,
+        rows,
+    }
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+fn select_all(from: TableName) -> Select {
+    Select {
+        from: Some(from),
+        projection: vec![SelectItem::Wildcard],
+        filter: None,
+        order_by: vec![],
+        limit: None,
+        offset: None,
+    }
+}
+
+#[test]
+fn fluxo_do_criterio_de_testavel() {
+    let mut db = Database::new();
+    execute(
+        &mut db,
+        Statement::CreateSchema {
+            name: "teste_1".into(),
+            if_not_exists: false,
+        },
+    )
+    .unwrap();
+    execute(
+        &mut db,
+        Statement::CreateSchema {
+            name: "teste_2".into(),
+            if_not_exists: false,
+        },
+    )
+    .unwrap();
+    execute(&mut db, Statement::SetSearchPath(vec!["teste_1".into()])).unwrap();
+    execute(&mut db, usuarios()).unwrap();
+
+    let ins = execute(
+        &mut db,
+        insert(vec![
+            vec![Value::Int4(1), text("Ana"), Value::Bool(true)],
+            vec![Value::Int4(2), Value::Null, Value::Bool(false)],
+        ]),
+    )
+    .unwrap();
+    assert_eq!(ins.command_tag, "INSERT 0 2");
+
+    // WHERE ativo = true, com projeção de id e nome.
+    let filtrado = execute(
+        &mut db,
+        Statement::Select(Select {
+            from: Some(TableName::unqualified("usuarios")),
+            projection: vec![
+                SelectItem::Expr {
+                    expr: Expr::Column("id".into()),
+                    alias: None,
+                },
+                SelectItem::Expr {
+                    expr: Expr::Column("nome".into()),
+                    alias: None,
+                },
+            ],
+            filter: Some(Expr::Compare {
+                op: CmpOp::Eq,
+                left: Box::new(Expr::Column("ativo".into())),
+                right: Box::new(Expr::Literal(Value::Bool(true))),
+            }),
+            order_by: vec![],
+            limit: None,
+            offset: None,
+        }),
+    )
+    .unwrap();
+    assert_eq!(filtrado.rows, vec![vec![Value::Int4(1), text("Ana")]]);
+
+    // Nome qualificado enxerga as 2 linhas.
+    let todas = execute(
+        &mut db,
+        Statement::Select(select_all(TableName::qualified("teste_1", "usuarios"))),
+    )
+    .unwrap();
+    assert_eq!(todas.rows.len(), 2);
+    assert_eq!(todas.command_tag, "SELECT 2");
+
+    // teste_2 não enxerga usuarios sem qualificação.
+    execute(&mut db, Statement::SetSearchPath(vec!["teste_2".into()])).unwrap();
+    let err = execute(
+        &mut db,
+        Statement::Select(select_all(TableName::unqualified("usuarios"))),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "42P01");
+
+    // DROP SCHEMA CASCADE remove o schema e as tabelas dele.
+    execute(
+        &mut db,
+        Statement::DropSchema {
+            name: "teste_1".into(),
+            if_exists: false,
+            cascade: true,
+        },
+    )
+    .unwrap();
+    assert!(db.schema("teste_1").is_none());
+}
+
+#[test]
+fn drop_schema_restrict_com_tabelas_gera_2bp01() {
+    let mut db = Database::new();
+    execute(&mut db, usuarios()).unwrap();
+    let err = execute(
+        &mut db,
+        Statement::DropSchema {
+            name: "public".into(),
+            if_exists: false,
+            cascade: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "2BP01");
+}
+
+#[test]
+fn create_table_duplicado_gera_42p07_e_if_not_exists_ignora() {
+    let mut db = Database::new();
+    execute(&mut db, usuarios()).unwrap();
+    assert_eq!(execute(&mut db, usuarios()).unwrap_err().code(), "42P07");
+    let ok = Statement::CreateTable {
+        name: TableName::unqualified("usuarios"),
+        columns: vec![],
+        if_not_exists: true,
+    };
+    assert!(execute(&mut db, ok).is_ok());
+}
+
+#[test]
+fn schema_duplicado_gera_42p06() {
+    let mut db = Database::new();
+    let err = execute(
+        &mut db,
+        Statement::CreateSchema {
+            name: "public".into(),
+            if_not_exists: false,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "42P06");
+}
+
+#[test]
+fn not_null_gera_23502_e_insert_e_atomico() {
+    let mut db = Database::new();
+    execute(&mut db, usuarios()).unwrap();
+    let err = execute(
+        &mut db,
+        insert(vec![
+            vec![Value::Int4(1), text("ok"), Value::Bool(true)],
+            vec![Value::Null, text("sem id"), Value::Bool(true)],
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "23502");
+    let vazio = execute(
+        &mut db,
+        Statement::Select(select_all(TableName::unqualified("usuarios"))),
+    )
+    .unwrap();
+    assert!(vazio.rows.is_empty(), "nenhuma linha deve ser inserida");
+}
+
+#[test]
+fn tipo_incompativel_no_insert_gera_erro() {
+    let mut db = Database::new();
+    execute(&mut db, usuarios()).unwrap();
+    let err = execute(
+        &mut db,
+        insert(vec![vec![text("abc"), text("x"), Value::Bool(true)]]),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "22P02");
+    let err = execute(
+        &mut db,
+        insert(vec![vec![
+            Value::Int8(i64::MAX),
+            text("x"),
+            Value::Bool(true),
+        ]]),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "22003");
+}
+
+#[test]
+fn insert_com_lista_de_colunas_preenche_null() {
+    let mut db = Database::new();
+    execute(&mut db, usuarios()).unwrap();
+    execute(
+        &mut db,
+        Statement::Insert {
+            table: TableName::unqualified("usuarios"),
+            columns: Some(vec!["id".into()]),
+            rows: vec![vec![Value::Int4(7)]],
+        },
+    )
+    .unwrap();
+    let r = execute(
+        &mut db,
+        Statement::Select(select_all(TableName::unqualified("usuarios"))),
+    )
+    .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int4(7), Value::Null, Value::Null]]);
+}
+
+#[test]
+fn where_com_null_nao_retorna_linhas() {
+    let mut db = Database::new();
+    execute(&mut db, usuarios()).unwrap();
+    execute(
+        &mut db,
+        insert(vec![vec![Value::Int4(1), text("Ana"), Value::Bool(true)]]),
+    )
+    .unwrap();
+    let r = execute(
+        &mut db,
+        Statement::Select(Select {
+            from: Some(TableName::unqualified("usuarios")),
+            projection: vec![SelectItem::Wildcard],
+            filter: Some(Expr::Compare {
+                op: CmpOp::Eq,
+                left: Box::new(Expr::Column("nome".into())),
+                right: Box::new(Expr::Literal(Value::Null)),
+            }),
+            order_by: vec![],
+            limit: None,
+            offset: None,
+        }),
+    )
+    .unwrap();
+    assert!(r.rows.is_empty());
+}
+
+#[test]
+fn order_by_coloca_null_por_ultimo_em_asc_e_primeiro_em_desc() {
+    let mut db = Database::new();
+    execute(&mut db, usuarios()).unwrap();
+    execute(
+        &mut db,
+        insert(vec![
+            vec![Value::Int4(1), Value::Null, Value::Bool(true)],
+            vec![Value::Int4(2), text("b"), Value::Bool(true)],
+            vec![Value::Int4(3), text("a"), Value::Bool(true)],
+        ]),
+    )
+    .unwrap();
+    let mut ordenar = |desc: bool| {
+        let r = execute(
+            &mut db,
+            Statement::Select(Select {
+                from: Some(TableName::unqualified("usuarios")),
+                projection: vec![SelectItem::Expr {
+                    expr: Expr::Column("id".into()),
+                    alias: None,
+                }],
+                filter: None,
+                order_by: vec![OrderBy {
+                    expr: Expr::Column("nome".into()),
+                    desc,
+                }],
+                limit: None,
+                offset: None,
+            }),
+        )
+        .unwrap();
+        r.rows
+            .into_iter()
+            .map(|row| row[0].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ordenar(false),
+        vec![Value::Int4(3), Value::Int4(2), Value::Int4(1)]
+    );
+    assert_eq!(
+        ordenar(true),
+        vec![Value::Int4(1), Value::Int4(2), Value::Int4(3)]
+    );
+}
+
+#[test]
+fn limit_e_offset_janelam_o_resultado() {
+    let mut db = Database::new();
+    execute(&mut db, usuarios()).unwrap();
+    let rows = (1..=5)
+        .map(|i| vec![Value::Int4(i), Value::Null, Value::Bool(true)])
+        .collect();
+    execute(&mut db, insert(rows)).unwrap();
+    let r = execute(
+        &mut db,
+        Statement::Select(Select {
+            from: Some(TableName::unqualified("usuarios")),
+            projection: vec![SelectItem::Expr {
+                expr: Expr::Column("id".into()),
+                alias: None,
+            }],
+            filter: None,
+            order_by: vec![],
+            limit: Some(2),
+            offset: Some(1),
+        }),
+    )
+    .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int4(2)], vec![Value::Int4(3)]]);
+}
+
+#[test]
+fn select_sem_from_avalia_expressao() {
+    let mut db = Database::new();
+    let r = execute(
+        &mut db,
+        Statement::Select(Select {
+            from: None,
+            projection: vec![SelectItem::Expr {
+                expr: Expr::Literal(Value::Int4(1)),
+                alias: Some("um".into()),
+            }],
+            filter: None,
+            order_by: vec![],
+            limit: None,
+            offset: None,
+        }),
+    )
+    .unwrap();
+    assert_eq!(r.columns[0].name, "um");
+    assert_eq!(r.rows, vec![vec![Value::Int4(1)]]);
+}
+
+#[test]
+fn coluna_inexistente_gera_42703() {
+    let mut db = Database::new();
+    execute(&mut db, usuarios()).unwrap();
+    let err = execute(
+        &mut db,
+        Statement::Select(Select {
+            from: Some(TableName::unqualified("usuarios")),
+            projection: vec![SelectItem::Expr {
+                expr: Expr::Column("nao_existe".into()),
+                alias: None,
+            }],
+            filter: None,
+            order_by: vec![],
+            limit: None,
+            offset: None,
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "42703");
+}
+
+#[test]
+fn cem_mil_linhas_voltam_em_ordem_de_insercao() {
+    let mut db = Database::new();
+    execute(&mut db, usuarios()).unwrap();
+    let rows = (0..100_000)
+        .map(|i| vec![Value::Int4(i), Value::Null, Value::Bool(true)])
+        .collect();
+    let n = execute(&mut db, insert(rows)).unwrap();
+    assert_eq!(n.command_tag, "INSERT 0 100000");
+    let r = execute(
+        &mut db,
+        Statement::Select(select_all(TableName::unqualified("usuarios"))),
+    )
+    .unwrap();
+    assert_eq!(r.rows.len(), 100_000);
+    assert!(r.rows.windows(2).all(|w| w[0][0] != w[1][0]));
+    assert_eq!(r.rows[99_999][0], Value::Int4(99_999));
+}

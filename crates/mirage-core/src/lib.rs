@@ -1,3 +1,15 @@
 //! Núcleo do mirage: tipos de valor, catálogo, armazenamento e executor.
 //!
 //! Não depende de SQL textual, de protocolo de rede nem de Node.
+
+pub mod catalog;
+pub mod error;
+pub mod exec;
+pub mod plan;
+pub mod types;
+
+pub use catalog::{Column, Database, Schema, Table, TableName};
+pub use error::{Error, Result};
+pub use exec::execute;
+pub use plan::{CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement};
+pub use types::{DataType, Value};
