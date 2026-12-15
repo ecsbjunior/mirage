@@ -1,0 +1,56 @@
+# Roadmap do mirage: o que implementar depois do MVP
+
+Status: vivo. Cada item tem a evidência que o justifica (bench ou sondagem de SQL). A ordem é a prioridade atual. Itens concluídos ganham a data e o commit.
+
+Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. Os itens 1 e 2 são planejados com o Opus (ver `docs/PLANO-PK-E-DML.md`) e implementados primeiro, depois o bench é medido de novo.
+
+## Itens
+
+### 1. Índice hash na chave primária
+- **Problema:** a verificação de chave varre a tabela a cada linha inserida (`check_primary_keys` em `crates/mirage-core/src/exec.rs`). `WHERE id = ?` também varre.
+- **Evidência:** bench, lote de 10.000 linhas: 238 ms com PK, 102 ms sem PK (razão 2,3). Inserção uma a uma de 10.000: 859 ms.
+- **Efeito esperado:** a escrita com PK perto da escrita sem PK, e `WHERE` por chave deixa de ser linear.
+- **Plano:** `docs/PLANO-PK-E-DML.md` (a ser escrito pelo Opus).
+
+### 2. UPDATE e DELETE
+- **Problema:** `UPDATE` e `DELETE` dão `0A000` ("comando SQL").
+- **Evidência:** cenários C4-U e C4-D do bench ficam fora da comparação (o pg-mem roda). Knex `update()` e `del()` são comuns em testes.
+- **Efeito esperado:** C4-U e C4-D entram no portão `ok` e são medidos.
+- **Plano:** `docs/PLANO-PK-E-DML.md`.
+
+### 3. Agregados sem GROUP BY: count(*), max, min, sum
+- **Problema:** `select count(*) from t` e `select max(id) from t` dão `0A000` ("função com argumentos").
+- **Evidência:** sondagem de SQL (2026-12-15). Asserções de teste costumam usar `count`.
+- **Plano:** a fazer. Começa por `count(*)` sem `GROUP BY`.
+
+### 4. Transações: BEGIN, COMMIT, ROLLBACK e knex.transaction
+- **Problema:** `BEGIN` dá `0A000`, e `knex.transaction(...)` também.
+- **Evidência:** sondagem; knex-suite tem o teste "knex.transaction rejeita com 0A000".
+- **Proposta:** cada sessão guarda uma cópia do banco no `BEGIN`; `ROLLBACK` restaura, `COMMIT` descarta a cópia. Para banco de teste em memória, o custo é aceitável. Decidir com o Opus se a cópia é do banco inteiro ou só das tabelas tocadas.
+- **Efeito:** o teste "transaction rejeita" muda para comportamento real; knex-suite ganha casos de commit e rollback.
+
+### 5. RETURNING
+- **Problema:** `INSERT ... RETURNING` dá `0A000`.
+- **Evidência:** knex `.returning('id')` é comum em código de aplicação. Depende do item 2 para UPDATE e DELETE.
+
+### 6. Expressões pequenas: LIKE, ILIKE, coalesce
+- **Problema:** `LIKE` dá `0A000` ("expressão não suportada"); `coalesce` dá `0A000` ("função com argumentos").
+- **Evidência:** sondagem de SQL.
+
+### 7. Cache de AST por SQL
+- **Problema:** cada chamada faz parse do SQL.
+- **Evidência:** C0 (consulta trivial) mirage 0,52 ms, pg-mem 0,68 ms. O parse é parte desse custo, mas não medimos a parcela. Medir antes de implementar.
+- **Proposta:** medir o custo do parse isoladamente; se for relevante, cache LRU por texto.
+
+## Outros itens sinalizados pela sondagem (sem prioridade ainda)
+
+- `DISTINCT`, `GROUP BY` e `HAVING`.
+- `DROP TABLE` (hoje só `DROP SCHEMA` funciona).
+- `ALTER TABLE ... ADD COLUMN`.
+- `CREATE INDEX` (pode ser aceito como índice nomeado sobre o índice do item 1).
+- Tipos `float4`/`real`, `numeric`, `date` e `timestamp`.
+
+## Já concluídos nesta frente
+
+- `rowCount` de INSERT, UPDATE e DELETE vem da tag (commit `0acf527`).
+- Transporte do resultado como texto JSON: leitura de 1.000 linhas de 3,5 ms para 1,4 ms (commit `0c51152`).
