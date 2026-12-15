@@ -237,6 +237,30 @@ impl Database {
         Ok(true)
     }
 
+    /// Remove tabelas. Todas são localizadas antes de qualquer remoção, então um nome
+    /// inexistente (sem `if_exists`) não remove nada.
+    pub fn drop_tables(
+        &mut self,
+        names: &[TableName],
+        search_path: &[String],
+        if_exists: bool,
+    ) -> Result<()> {
+        let mut alvos = Vec::with_capacity(names.len());
+        for name in names {
+            match self.locate(name, search_path) {
+                Ok(lugar) => alvos.push(lugar),
+                Err(e) if if_exists && e.code() == sqlstate::UNDEFINED_TABLE => {}
+                Err(e) => return Err(e),
+            }
+        }
+        for (schema, table) in alvos {
+            if let Some(sc) = self.schemas.get_mut(&schema) {
+                sc.tables.remove(&table);
+            }
+        }
+        Ok(())
+    }
+
     pub fn drop_schema(&mut self, name: &str, if_exists: bool, cascade: bool) -> Result<()> {
         let Some(schema) = self.schemas.get(name) else {
             return if if_exists {

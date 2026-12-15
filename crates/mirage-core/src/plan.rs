@@ -109,6 +109,11 @@ pub enum Statement {
         if_exists: bool,
         cascade: bool,
     },
+    /// `DROP TABLE [IF EXISTS] a, b`. Nenhuma tabela sai se alguma não existir (sem IF EXISTS).
+    DropTable {
+        names: Vec<TableName>,
+        if_exists: bool,
+    },
     SetSearchPath(Vec<String>),
     /// `SET <guc> = <valor>`, para parâmetros de configuração que não são `search_path`.
     SetGuc {

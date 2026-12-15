@@ -1,0 +1,50 @@
+# transacao-propria
+# limpar: ddl_a, ddl_b
+# DROP TABLE: remoção simples, IF EXISTS e rollback de DROP dentro de transação.
+
+statement ok
+CREATE TABLE ddl_a (id int4);
+
+statement ok
+CREATE TABLE ddl_b (id int4);
+
+statement ok
+DROP TABLE ddl_a;
+
+statement error 42P01
+SELECT id FROM ddl_a;
+
+# Sem IF EXISTS, nome inexistente dá erro e nenhuma tabela da lista sai.
+statement error 42P01
+DROP TABLE ddl_b, nao_existe;
+
+query I
+SELECT id FROM ddl_b
+----
+
+# Com IF EXISTS, o nome inexistente é ignorado.
+statement ok
+DROP TABLE IF EXISTS ddl_b, nao_existe;
+
+statement error 42P01
+SELECT id FROM ddl_b;
+
+# DROP dentro de transação, desfeito pelo ROLLBACK.
+statement ok
+CREATE TABLE ddl_a (id int4);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP TABLE ddl_a;
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT id FROM ddl_a
+----
+
+statement ok
+DROP TABLE ddl_a;
