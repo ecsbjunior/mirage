@@ -4,6 +4,8 @@
 import { parseArgs } from 'node:util';
 import { canonico } from './dados.mjs';
 import { porId, fechar } from './cenarios.mjs';
+import { medir, parametrosPadrao } from './medir.mjs';
+import { resumir } from './estatistica.mjs';
 
 const ADAPTADORES = {
   mirage: () => import('./adaptadores/mirage.mjs'),
@@ -43,6 +45,45 @@ export async function conferir(libNome, cenarioId, n) {
   }
 }
 
+/** Modo medir: mede o cenário e reconfere o resultado no fim. */
+export async function medirCenario(libNome, cenarioId, n, opcoes = {}) {
+  const cen = porId(cenarioId);
+  const tamanho = n ?? cen.n;
+  const adaptador = await ADAPTADORES[libNome]();
+  const padrao = parametrosPadrao(tamanho);
+  const aquecimento = opcoes.aquecimento ?? padrao.aquecimento;
+  const rodadas = opcoes.rodadas ?? padrao.rodadas;
+  const base = { lib: libNome, versao: adaptador.versao(), cenario: cen.id, n: tamanho, modo: 'medir' };
+  try {
+    const m = await medir(cen, adaptador, tamanho, {
+      aquecimento,
+      rodadas,
+      tempoMaxMs: (opcoes.tempoMaxS ?? 0) * 1000,
+    });
+    // Reconferência depois de medir: o cenário precisa continuar correto sob carga.
+    const conf = await conferir(libNome, cenarioId, tamanho);
+    return {
+      ...base,
+      status: conf.status,
+      aquecimento,
+      rodadas_pedidas: rodadas,
+      fria_ms: m.fria_ms,
+      amostras_ms: m.amostras_ms,
+      gc_ms: m.gc_ms,
+      estatisticas: resumir(m.amostras_ms),
+      estatisticas_gc: resumir(m.gc_ms.length ? m.gc_ms : [0]),
+      parou_por_tempo: m.parou_por_tempo,
+      ...(conf.status === 'ok' ? {} : { erro: conf.erro, confere: conf.status }),
+    };
+  } catch (err) {
+    return {
+      ...base,
+      status: classificar(err),
+      erro: { codigo: err?.code ?? null, mensagem: String(err?.message ?? err).split('\n')[0] },
+    };
+  }
+}
+
 async function principal() {
   const { values } = parseArgs({
     options: {
@@ -50,11 +91,25 @@ async function principal() {
       cenario: { type: 'string' },
       n: { type: 'string' },
       modo: { type: 'string', default: 'conferir' },
+      aquecimento: { type: 'string' },
+      rodadas: { type: 'string' },
+      'tempo-max': { type: 'string' },
     },
   });
   if (!values.lib || !values.cenario) throw new Error('uso: --lib <mirage|pg-mem> --cenario <id>');
-  if (values.modo !== 'conferir') throw new Error(`modo ainda não implementado: ${values.modo}`);
-  const resultado = await conferir(values.lib, values.cenario, values.n ? Number(values.n) : undefined);
+  const n = values.n ? Number(values.n) : undefined;
+  let resultado;
+  if (values.modo === 'conferir') {
+    resultado = await conferir(values.lib, values.cenario, n);
+  } else if (values.modo === 'medir') {
+    resultado = await medirCenario(values.lib, values.cenario, n, {
+      aquecimento: values.aquecimento !== undefined ? Number(values.aquecimento) : undefined,
+      rodadas: values.rodadas !== undefined ? Number(values.rodadas) : undefined,
+      tempoMaxS: values['tempo-max'] !== undefined ? Number(values['tempo-max']) : undefined,
+    });
+  } else {
+    throw new Error(`modo desconhecido: ${values.modo}`);
+  }
   // Espera o stdout (pipe é assíncrono) antes de sair, para não truncar a linha JSON.
   process.stdout.write(JSON.stringify(resultado) + '\n', () => process.exit(0));
 }
