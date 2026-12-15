@@ -73,6 +73,29 @@ pub fn prepare(
                 }
             }
         }
+        Statement::Update {
+            table: name,
+            assignments,
+            filter,
+        } => {
+            let table = db.table(name, path)?;
+            for (col, e) in assignments {
+                let ty = table.column_index(col).map(|i| table.columns[i].ty);
+                inf.walk(e, Some(table), ty);
+            }
+            if let Some(f) = filter {
+                inf.walk(f, Some(table), Some(DataType::Bool));
+            }
+        }
+        Statement::Delete {
+            table: name,
+            filter,
+        } => {
+            let table = db.table(name, path)?;
+            if let Some(f) = filter {
+                inf.walk(f, Some(table), Some(DataType::Bool));
+            }
+        }
         _ => {}
     }
 

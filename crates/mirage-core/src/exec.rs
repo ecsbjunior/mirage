@@ -156,6 +156,20 @@ pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Ve
             name: name.clone(),
             ty: DataType::Text,
         }]),
+        Statement::Update {
+            table,
+            assignments,
+            filter,
+        } => {
+            let t = db.table(table, session.search_path())?;
+            check_update(t, assignments, filter.as_ref())?;
+            Ok(Vec::new())
+        }
+        Statement::Delete { table, filter } => {
+            let t = db.table(table, session.search_path())?;
+            check_delete(t, filter.as_ref())?;
+            Ok(Vec::new())
+        }
         _ => Ok(Vec::new()),
     }
 }
@@ -248,9 +262,7 @@ fn delete(
 ) -> Result<usize> {
     let path = session.search_path();
     let table = db.table(table_name, path)?;
-    if let Some(f) = filter {
-        expect_boolean(check_expr(f, Some(table))?, "WHERE")?;
-    }
+    check_delete(table, filter)?;
     let posicoes = matching_positions(table, filter)?;
     let n = posicoes.len();
     db.table_mut(table_name, path)?.delete(&posicoes);
@@ -270,25 +282,7 @@ fn update(
     let table = db.table(table_name, path)?;
 
     // Checagem estática: colunas, valores e WHERE, antes de ler qualquer linha.
-    let mut alvos = Vec::with_capacity(assignments.len());
-    for (nome, e) in assignments {
-        let alvo = table.column_index(nome).ok_or_else(|| {
-            Error::new(
-                sqlstate::UNDEFINED_COLUMN,
-                format!(
-                    "column \"{nome}\" of relation \"{}\" does not exist",
-                    table.name
-                ),
-            )
-        })?;
-        if !matches!(e, Expr::Default) {
-            check_expr(e, Some(table))?;
-        }
-        alvos.push(alvo);
-    }
-    if let Some(f) = filter {
-        expect_boolean(check_expr(f, Some(table))?, "WHERE")?;
-    }
+    let alvos = check_update(table, assignments, filter)?;
 
     // Fase 1: calcular as linhas novas. O contador de `serial` avança mesmo se algo falhar,
     // como no INSERT, então ele é gravado de volta nos dois casos.
@@ -362,6 +356,40 @@ fn check_updated_keys(table: &Table, novas: &[(usize, Vec<Value>)]) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Checagem estática de DELETE: o WHERE precisa ser booleano.
+fn check_delete(table: &Table, filter: Option<&Expr>) -> Result<()> {
+    if let Some(f) = filter {
+        expect_boolean(check_expr(f, Some(table))?, "WHERE")?;
+    }
+    Ok(())
+}
+
+/// Checagem estática de UPDATE: colunas do SET, valores e WHERE. Devolve a posição de cada coluna.
+fn check_update(
+    table: &Table,
+    assignments: &[(String, Expr)],
+    filter: Option<&Expr>,
+) -> Result<Vec<usize>> {
+    let mut alvos = Vec::with_capacity(assignments.len());
+    for (nome, e) in assignments {
+        let alvo = table.column_index(nome).ok_or_else(|| {
+            Error::new(
+                sqlstate::UNDEFINED_COLUMN,
+                format!(
+                    "column \"{nome}\" of relation \"{}\" does not exist",
+                    table.name
+                ),
+            )
+        })?;
+        if !matches!(e, Expr::Default) {
+            check_expr(e, Some(table))?;
+        }
+        alvos.push(alvo);
+    }
+    check_delete(table, filter)?;
+    Ok(alvos)
 }
 
 /// Posições das linhas que passam no filtro, em ordem. Usa o índice quando ele responde.
