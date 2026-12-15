@@ -131,6 +131,11 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       ]);
     });
 
+    test('count(*) via knex: contagem como texto, como no pg', async () => {
+      const [{ n }] = await knex('usuarios').count('* as n');
+      assert.equal(n, '3');
+    });
+
     test('schema por instância: searchPath diferente isola as tabelas', async () => {
       await knex.raw('create schema suite_a; create schema suite_b;');
       const a = await criar({ searchPath: ['suite_a'] });
