@@ -2,21 +2,24 @@
 //!
 //! Cada conexão aceita ganha uma `Session` própria e compartilha o `Database`.
 
+mod estendido;
 mod simple;
+mod valores;
 
 use std::collections::HashMap;
 use std::fmt::Debug;
-use std::sync::{Arc, Mutex};
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use futures::sink::Sink;
 use mirage_core::session::SERVER_VERSION;
-use mirage_core::{Database, Session};
+use mirage_core::{Database, QueryResult, Session, Statement};
 use pgwire::api::auth::{
     ServerParameterProvider, StartupHandler, finish_authentication, protocol_negotiation,
     save_startup_parameters_to_metadata,
 };
-use pgwire::api::query::SimpleQueryHandler;
+use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
 use pgwire::api::{
     ClientInfo, PgWireServerHandlers, PidSecretKeyGenerator, RandomPidSecretKeyGenerator,
 };
@@ -93,8 +96,32 @@ impl StartupHandler for Connection {
     }
 }
 
+impl Connection {
+    fn lock_db(&self) -> MutexGuard<'_, Database> {
+        self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn lock_session(&self) -> MutexGuard<'_, Session> {
+        self.session.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Executa um comando. Um pânico no core vira `XX000` e não derruba a conexão.
+    pub(crate) fn run(&self, plan: Statement) -> Result<QueryResult, mirage_core::Error> {
+        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut db = self.lock_db();
+            let mut session = self.lock_session();
+            mirage_core::execute(&mut db, &mut session, plan)
+        }));
+        outcome.unwrap_or_else(|_| Err(mirage_core::Error::new("XX000", "erro interno no mirage")))
+    }
+}
+
 impl PgWireServerHandlers for Connection {
     fn startup_handler(&self) -> Arc<impl StartupHandler> {
+        Arc::new(self.clone())
+    }
+
+    fn extended_query_handler(&self) -> Arc<impl ExtendedQueryHandler> {
         Arc::new(self.clone())
     }
 

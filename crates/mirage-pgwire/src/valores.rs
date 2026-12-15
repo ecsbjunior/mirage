@@ -1,0 +1,135 @@
+//! Conversões entre os tipos do mirage e os do protocolo do PostgreSQL.
+//! Usadas pelo Simple Query e pelo protocolo estendido.
+
+use std::sync::Arc;
+
+use futures::stream;
+use mirage_core::{ColumnMeta, DataType, QueryResult, Value};
+use pgwire::api::Type;
+use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response, Tag};
+use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
+use pgwire::messages::data::DataRow;
+
+/// OID do protocolo e tamanho (`typlen`) de cada tipo do MVP.
+pub fn pg_type(ty: DataType) -> (Type, i16) {
+    match ty {
+        DataType::Int4 => (Type::INT4, 4),
+        DataType::Int8 => (Type::INT8, 8),
+        DataType::Float8 => (Type::FLOAT8, 8),
+        DataType::Text => (Type::TEXT, -1),
+        DataType::Bool => (Type::BOOL, 1),
+    }
+}
+
+/// Tipo do mirage para um OID do protocolo. `None` quando não é um tipo do MVP.
+pub fn data_type_of(oid: &Type) -> Option<DataType> {
+    [
+        DataType::Int4,
+        DataType::Int8,
+        DataType::Float8,
+        DataType::Text,
+        DataType::Bool,
+    ]
+    .into_iter()
+    .find(|ty| pg_type(*ty).0 == *oid)
+}
+
+/// Descrição de uma coluna para o `RowDescription`.
+pub fn field_info(meta: &ColumnMeta, format: FieldFormat) -> FieldInfo {
+    let (ty, size) = pg_type(meta.ty);
+    FieldInfo::new(meta.name.clone(), None, None, ty, format).with_type_size(size)
+}
+
+/// Uma linha. Cada campo sai no formato da sua coluna (texto ou binário).
+pub fn encode_row(fields: &Arc<Vec<FieldInfo>>, row: &[Value]) -> PgWireResult<DataRow> {
+    let mut encoder = DataRowEncoder::new(fields.clone());
+    for (field, value) in fields.iter().zip(row) {
+        match field.format() {
+            FieldFormat::Text => {
+                let text: Option<String> = value.to_text();
+                encoder.encode_field_with_type_and_format(
+                    &text,
+                    &Type::TEXT,
+                    FieldFormat::Text,
+                    field.format_options(),
+                )?;
+            }
+            FieldFormat::Binary => encode_binary(&mut encoder, field, value)?,
+        }
+    }
+    Ok(encoder.take_row())
+}
+
+/// Valor tipado em binário. `NULL` vai como `None` do tipo da coluna.
+fn encode_binary(
+    encoder: &mut DataRowEncoder,
+    field: &FieldInfo,
+    value: &Value,
+) -> PgWireResult<()> {
+    let (ty, opts) = (field.datatype(), field.format_options());
+    let bin = FieldFormat::Binary;
+    match value {
+        Value::Null => encoder.encode_field_with_type_and_format(&None::<i32>, ty, bin, opts),
+        Value::Int4(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
+        Value::Int8(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
+        Value::Float8(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
+        Value::Text(v) => {
+            encoder.encode_field_with_type_and_format(&Some(v.clone()), ty, bin, opts)
+        }
+        Value::Bool(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
+    }
+}
+
+/// Resposta de um comando. `format_of` diz o formato de cada coluna.
+pub fn to_response(result: QueryResult, format_of: impl Fn(usize) -> FieldFormat) -> Response {
+    if result.columns.is_empty() {
+        return Response::Execution(execution_tag(&result.command_tag));
+    }
+    let fields = Arc::new(
+        result
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, meta)| field_info(meta, format_of(i)))
+            .collect::<Vec<_>>(),
+    );
+    let rows: Vec<PgWireResult<DataRow>> = result
+        .rows
+        .iter()
+        .map(|row| encode_row(&fields, row))
+        .collect();
+    let mut response = QueryResponse::new(fields, stream::iter(rows));
+    // O pgwire acrescenta o número de linhas à tag. Então, para SELECT, passa só o nome
+    // do comando. Para SHOW a tag vira `SHOW n`, diferença do protocolo (o valor é o mesmo).
+    let name = result.command_tag.split(' ').next().unwrap_or_default();
+    response.set_command_tag(name);
+    Response::Query(response)
+}
+
+/// `INSERT 0 n` vira a tag com OID 0 e n linhas, como o protocolo espera.
+fn execution_tag(command_tag: &str) -> Tag {
+    match command_tag
+        .strip_prefix("INSERT 0 ")
+        .and_then(|n| n.parse().ok())
+    {
+        Some(n) => Tag::new("INSERT").with_oid(0).with_rows(n),
+        None => Tag::new(command_tag),
+    }
+}
+
+/// Erro de SQL. Severidade `ERROR`: a conexão continua.
+pub fn user_error(e: &mirage_core::Error) -> PgWireError {
+    PgWireError::UserError(Box::new(error_info(e)))
+}
+
+pub fn error_response(e: &mirage_core::Error) -> Response {
+    Response::Error(Box::new(error_info(e)))
+}
+
+fn error_info(e: &mirage_core::Error) -> ErrorInfo {
+    ErrorInfo::new(
+        "ERROR".to_owned(),
+        e.code().to_owned(),
+        e.message().to_owned(),
+    )
+}

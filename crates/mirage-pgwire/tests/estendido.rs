@@ -1,0 +1,114 @@
+//! Etapa 6: protocolo estendido, com o crate `postgres` (que usa binário).
+
+use std::sync::{Arc, Mutex};
+
+use mirage_core::Database;
+use postgres::types::Type;
+use postgres::{Config, NoTls};
+use tokio::net::TcpListener;
+
+/// Sobe um servidor novo num runtime próprio e devolve a porta.
+fn start_server() -> u16 {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        rt.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            tx.send(listener.local_addr().expect("addr").port())
+                .expect("canal");
+            let db = Arc::new(Mutex::new(Database::new()));
+            mirage_pgwire::serve(listener, db).await.expect("serve");
+        });
+    });
+    rx.recv().expect("porta")
+}
+
+fn connect_with(port: u16, search_path: Option<&str>) -> postgres::Client {
+    let mut cfg = Config::new();
+    cfg.host("127.0.0.1")
+        .port(port)
+        .user("teste")
+        .dbname("mirage");
+    if let Some(sp) = search_path {
+        cfg.options(&format!("-c search_path={sp}"));
+    }
+    cfg.connect(NoTls).expect("conectar")
+}
+
+#[test]
+fn estendido_prepare_descreve_parametros_e_colunas() {
+    let mut c = connect_with(start_server(), None);
+    c.simple_query("CREATE TABLE t (id int4, nome text)")
+        .unwrap();
+    let st = c.prepare("SELECT id, nome FROM t WHERE id = $1").unwrap();
+    assert_eq!(st.params(), &[Type::INT4]);
+    let colunas: Vec<&Type> = st.columns().iter().map(|c| c.type_()).collect();
+    assert_eq!(colunas, vec![&Type::INT4, &Type::TEXT]);
+}
+
+#[test]
+fn estendido_insert_com_parametros() {
+    let mut c = connect_with(start_server(), None);
+    c.simple_query("CREATE TABLE t (id int4, nome text)")
+        .unwrap();
+    let n = c
+        .execute("INSERT INTO t VALUES ($1, $2)", &[&1i32, &"Ana"])
+        .unwrap();
+    assert_eq!(n, 1);
+    let row = c
+        .query_one("SELECT id, nome FROM t WHERE id = $1", &[&1i32])
+        .unwrap();
+    assert_eq!(row.get::<_, i32>(0), 1);
+    assert_eq!(row.get::<_, &str>(1), "Ana");
+}
+
+#[test]
+fn estendido_bool_e_limit_com_parametros() {
+    let mut c = connect_with(start_server(), None);
+    c.simple_query("CREATE TABLE a (n int4, ativo bool)")
+        .unwrap();
+    c.simple_query("INSERT INTO a VALUES (1, true), (2, false), (3, true)")
+        .unwrap();
+    let ativos = c
+        .query("SELECT n FROM a WHERE ativo = $1 ORDER BY n", &[&true])
+        .unwrap();
+    assert_eq!(ativos.len(), 2);
+    let primeiro = c
+        .query("SELECT n FROM a ORDER BY n LIMIT $1", &[&1i64])
+        .unwrap();
+    assert_eq!(primeiro.len(), 1);
+    assert_eq!(primeiro[0].get::<_, i32>(0), 1);
+}
+
+#[test]
+fn estendido_query_one_sem_tabela() {
+    let mut c = connect_with(start_server(), None);
+    let row = c.query_one("SELECT $1", &[&"x"]).unwrap();
+    assert_eq!(row.get::<_, &str>(0), "x");
+}
+
+#[test]
+fn estendido_erro_nao_derruba_a_conexao() {
+    let mut c = connect_with(start_server(), None);
+    let err = c.prepare("SELECT * FROM nao_existe").unwrap_err();
+    assert_eq!(err.code().unwrap().code(), "42P01");
+    // A mesma conexão responde à consulta seguinte.
+    let row = c.query_one("SELECT 1", &[]).unwrap();
+    assert_eq!(row.get::<_, i32>(0), 1);
+}
+
+#[test]
+fn estendido_search_path_isolado_por_conexao() {
+    let port = start_server();
+    let mut admin = connect_with(port, None);
+    admin
+        .simple_query("CREATE SCHEMA s1; CREATE SCHEMA s2;")
+        .unwrap();
+    let mut a = connect_with(port, Some("s1"));
+    let mut b = connect_with(port, Some("s2"));
+    a.simple_query("CREATE TABLE t (x int4)").unwrap();
+    b.simple_query("CREATE TABLE t (x int4)").unwrap();
+    a.execute("INSERT INTO t VALUES ($1)", &[&7i32]).unwrap();
+    assert_eq!(a.query("SELECT x FROM t", &[]).unwrap().len(), 1);
+    assert_eq!(b.query("SELECT x FROM t", &[]).unwrap().len(), 0);
+}
