@@ -1,0 +1,168 @@
+// Driver em memória: uma classe `Client` com a interface do `pg` que o knex usa,
+// falando direto com um `Mirage` (sem socket e sem o pacote `pg`). Ver ADR 0003.
+'use strict';
+
+const { EventEmitter } = require('node:events');
+
+// Mesma regex de `pg/lib/result.js`: interpreta a tag de comando.
+const TAG = /^([A-Za-z]+)(?: (\d+))?(?: (\d+))?/;
+
+let processIds = 0;
+
+/**
+ * Converte um valor JavaScript para o texto que o protocolo recebe, como o `prepareValue` do `pg`.
+ * Tudo vai como texto: o core converte para o tipo da coluna, e `1.5` em `int4` dá 22P02.
+ */
+function prepararValor(valor) {
+  if (valor == null) return null;
+  if (typeof valor === 'string') return valor;
+  if (ArrayBuffer.isView(valor)) {
+    throw erroSemSuporte('parâmetro binário (Buffer ou TypedArray) não é suportado');
+  }
+  if (valor instanceof Date) {
+    throw erroSemSuporte('parâmetro Date não é suportado (o mirage não tem tipos de data)');
+  }
+  if (Array.isArray(valor)) {
+    throw erroSemSuporte('parâmetro array não é suportado');
+  }
+  if (typeof valor === 'object') return JSON.stringify(valor);
+  return String(valor);
+}
+
+function erroSemSuporte(mensagem) {
+  const err = new Error(mensagem);
+  err.code = '0A000';
+  err.severity = 'ERROR';
+  return err;
+}
+
+/** Erro do binding vira erro com `code` SQLSTATE. Um código que não é SQLSTATE vira XX000. */
+function erroDoBinding(e) {
+  const code = typeof e.code === 'string' && /^[0-9A-Z]{5}$/.test(e.code) ? e.code : 'XX000';
+  const err = new Error(e.message);
+  err.code = code;
+  err.severity = 'ERROR';
+  return err;
+}
+
+/** Resultado no formato do `pg`, a partir da resposta de `session.query`. */
+function resultadoDoPg(resp) {
+  const match = TAG.exec(resp.command || '');
+  let command = null;
+  let rowCount = null;
+  let oid = null;
+  if (match) {
+    command = match[1];
+    if (match[3]) {
+      oid = parseInt(match[2], 10);
+      rowCount = parseInt(match[3], 10);
+    } else if (match[2]) {
+      rowCount = parseInt(match[2], 10);
+    }
+  }
+  const fields = resp.fields.map((f) => ({
+    name: f.name,
+    tableID: 0,
+    columnID: 0,
+    dataTypeID: f.dataTypeID,
+    dataTypeSize: f.dataTypeSize,
+    dataTypeModifier: -1,
+    format: 'text',
+  }));
+  return { command, rowCount, oid, rows: resp.rows, fields };
+}
+
+function criarDriver(mirage) {
+  class Client extends EventEmitter {
+    constructor(settings) {
+      super();
+      this.settings = settings || {};
+      this.processID = ++processIds;
+      this._sessao = null;
+      this._fechado = false;
+    }
+
+    connect(cb) {
+      const abrir = () => {
+        if (!this._sessao) this._sessao = mirage.session();
+        return this;
+      };
+      if (typeof cb === 'function') {
+        setImmediate(() => cb(null, abrir()));
+        return undefined;
+      }
+      return Promise.resolve().then(abrir);
+    }
+
+    end(cb) {
+      const fechar = () => {
+        if (!this._fechado) {
+          this._fechado = true;
+          this._sessao = null;
+          this.emit('end');
+        }
+      };
+      fechar();
+      if (typeof cb === 'function') {
+        setImmediate(() => cb());
+        return undefined;
+      }
+      return Promise.resolve();
+    }
+
+    query(texto, valores, cb) {
+      // Assinaturas: (config), (config, cb), (texto), (texto, cb), (texto, valores), (texto, valores, cb).
+      let config = texto;
+      let callback = cb;
+      if (typeof valores === 'function') {
+        callback = valores;
+        valores = undefined;
+      }
+      if (typeof config === 'string') {
+        config = { text: config, values: valores };
+      }
+      if (typeof config === 'function') {
+        callback = config;
+        config = { text: '' };
+      }
+
+      let resposta;
+      try {
+        resposta = this._executar(config);
+      } catch (e) {
+        resposta = { erro: e };
+      }
+
+      if (typeof callback === 'function') {
+        // Sempre assíncrono, como num socket: nunca chama o callback no mesmo tick.
+        setImmediate(() => (resposta.erro ? callback(resposta.erro) : callback(null, resposta.ok)));
+        return undefined;
+      }
+      return new Promise((resolve, reject) => {
+        setImmediate(() => (resposta.erro ? reject(resposta.erro) : resolve(resposta.ok)));
+      });
+    }
+
+    _executar(config) {
+      if (this._fechado || !this._sessao) {
+        throw new Error('Client was closed and is not queryable');
+      }
+      if (config.submit) throw erroSemSuporte('submit (Query customizada) não é suportado');
+      if (config.rowMode === 'array') throw erroSemSuporte("rowMode: 'array' não é suportado");
+      if (config.types) throw erroSemSuporte('types (parsers customizados) não é suportado');
+      const values = config.values ? config.values.map(prepararValor) : undefined;
+      const params = values && values.length > 0 ? values : undefined;
+      let resp;
+      try {
+        resp = this._sessao.query(config.text ?? '', params);
+      } catch (e) {
+        throw erroDoBinding(e);
+      }
+      return { ok: resultadoDoPg(resp) };
+    }
+  }
+
+  return { Client };
+}
+
+module.exports = { criarDriver, prepararValor, resultadoDoPg };
