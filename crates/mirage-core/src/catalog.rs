@@ -115,6 +115,28 @@ impl Table {
         }
     }
 
+    /// Remove as linhas nas posições dadas (em qualquer ordem, sem repetição) e mantém a ordem
+    /// das demais. O índice perde as chaves removidas e as posições restantes são descontadas.
+    pub(crate) fn delete(&mut self, posicoes: &[usize]) {
+        let mut removidas = posicoes.to_vec();
+        removidas.sort_unstable();
+        removidas.dedup();
+        if let Some(pk) = &mut self.pk {
+            for &p in &removidas {
+                if let Some(key) = IndexKey::stored(&self.rows[p][pk.col]) {
+                    pk.remove(&key);
+                }
+            }
+            pk.shift_after_delete(&removidas);
+        }
+        let mut i = 0;
+        self.rows.retain(|_| {
+            let keep = removidas.binary_search(&i).is_err();
+            i += 1;
+            keep
+        });
+    }
+
     /// Chaves do índice, para testar que ele segue as linhas.
     #[cfg(test)]
     pub(crate) fn pk_entries(&self) -> std::collections::HashMap<IndexKey, usize> {
@@ -321,6 +343,43 @@ mod tests {
             .enumerate()
             .filter_map(|(pos, row)| IndexKey::stored(&row[col]).map(|k| (k, pos)))
             .collect()
+    }
+
+    #[test]
+    fn delete_no_meio_mantem_ordem_e_indice() {
+        let mut db = Database::new();
+        let mut pk = Column::new("id", DataType::Int4, true);
+        pk.primary_key = true;
+        let cols = vec![pk, Column::new("n", DataType::Text, false)];
+        db.create_table(
+            &TableName::unqualified("t"),
+            cols,
+            false,
+            &["public".into()],
+        )
+        .unwrap();
+        let t = db
+            .table_mut(&TableName::unqualified("t"), &["public".into()])
+            .unwrap();
+        t.append((1..=6).map(|i| vec![Value::Int4(i), Value::Null]).collect());
+
+        t.delete(&[4, 1]);
+        let ids: Vec<Value> = t.rows().iter().map(|r| r[0].clone()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                Value::Int4(1),
+                Value::Int4(3),
+                Value::Int4(4),
+                Value::Int4(6)
+            ]
+        );
+        assert_eq!(t.pk_entries(), esperado(t));
+        assert_eq!(t.pk_lookup(&IndexKey::Int(2)), None);
+        assert_eq!(t.pk_lookup(&IndexKey::Int(6)), Some(3));
+
+        t.delete(&[]);
+        assert_eq!(t.rows().len(), 4);
     }
 
     #[test]

@@ -740,3 +740,121 @@ fn consulta_por_chave_acha_a_linha_e_sem_chave_devolve_vazio() {
     let nulo = filtrar(&mut db, &mut s, "com", igual(coluna_id(), lit(Value::Null))).unwrap();
     assert!(nulo.is_empty());
 }
+
+fn apagar(
+    db: &mut Database,
+    s: &mut Session,
+    nome: &str,
+    filtro: Option<Expr>,
+) -> Result<String, &'static str> {
+    execute(
+        db,
+        s,
+        Statement::Delete {
+            table: TableName::unqualified(nome),
+            filter: filtro,
+        },
+    )
+    .map(|r| r.command_tag)
+    .map_err(|e| e.code())
+}
+
+#[test]
+fn delete_informa_a_tag_com_o_numero_de_linhas() {
+    let (mut db, mut s) = tabelas_com_e_sem_chave();
+    let um = igual(coluna_id(), lit(Value::Int4(3)));
+    assert_eq!(
+        apagar(&mut db, &mut s, "com", Some(um.clone())).unwrap(),
+        "DELETE 1"
+    );
+    assert_eq!(
+        apagar(&mut db, &mut s, "com", Some(um)).unwrap(),
+        "DELETE 0"
+    );
+    assert_eq!(apagar(&mut db, &mut s, "sem", None).unwrap(), "DELETE 10");
+    assert_eq!(contar(&mut db, &mut s, "sem"), 0);
+}
+
+#[test]
+fn delete_no_meio_mantem_a_ordem_das_demais() {
+    let (mut db, mut s) = tabelas_com_e_sem_chave();
+    let pares = Expr::Compare {
+        op: CmpOp::Eq,
+        left: Box::new(Expr::Column("nome".into())),
+        right: Box::new(lit(text("x"))),
+    };
+    assert_eq!(
+        apagar(&mut db, &mut s, "sem", Some(pares)).unwrap(),
+        "DELETE 5"
+    );
+    let restantes = filtrar(&mut db, &mut s, "sem", Expr::Literal(Value::Bool(true))).unwrap();
+    let ids: Vec<Value> = restantes.iter().map(|r| r[0].clone()).collect();
+    assert_eq!(
+        ids,
+        vec![1, 3, 5, 7, 9]
+            .into_iter()
+            .map(Value::Int4)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn chave_apagada_pode_ser_reinserida() {
+    let (mut db, mut s) = tabelas_com_e_sem_chave();
+    apagar(
+        &mut db,
+        &mut s,
+        "com",
+        Some(igual(coluna_id(), lit(Value::Int4(4)))),
+    )
+    .unwrap();
+    assert_eq!(
+        filtrar(
+            &mut db,
+            &mut s,
+            "com",
+            igual(coluna_id(), lit(Value::Int4(4)))
+        )
+        .unwrap(),
+        Vec::<Vec<Value>>::new()
+    );
+    inserir(
+        &mut db,
+        &mut s,
+        "com",
+        vec![vec![Value::Int4(4), text("novo")]],
+    )
+    .unwrap();
+    assert_eq!(
+        filtrar(
+            &mut db,
+            &mut s,
+            "com",
+            igual(coluna_id(), lit(Value::Int4(4)))
+        )
+        .unwrap(),
+        vec![vec![Value::Int4(4), text("novo")]]
+    );
+    // E a chave que sobrou continua achando a linha certa, depois da renumeração.
+    assert_eq!(
+        filtrar(
+            &mut db,
+            &mut s,
+            "com",
+            igual(coluna_id(), lit(Value::Int4(10)))
+        )
+        .unwrap(),
+        vec![vec![Value::Int4(10), text("x")]]
+    );
+}
+
+#[test]
+fn delete_com_filtro_invalido_da_erro_estatico() {
+    let (mut db, mut s) = tabelas_com_e_sem_chave();
+    let nao_booleano = Expr::Column("id".into());
+    assert_eq!(
+        apagar(&mut db, &mut s, "com", Some(nao_booleano)),
+        Err("42804")
+    );
+    assert_eq!(contar(&mut db, &mut s, "com"), 10);
+}

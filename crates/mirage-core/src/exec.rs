@@ -67,8 +67,12 @@ pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Res
             Ok(command(&format!("INSERT 0 {n}")))
         }
         Statement::Select(select) => select_rows(db, session, &select),
-        // Execução entra nas próximas etapas; até lá, o comando é recusado como antes.
-        Statement::Update { .. } | Statement::Delete { .. } => Err(Error::new(
+        Statement::Delete { table, filter } => {
+            let n = delete(db, session, &table, filter.as_ref())?;
+            Ok(command(&format!("DELETE {n}")))
+        }
+        // UPDATE entra na próxima etapa; até lá, o comando é recusado.
+        Statement::Update { .. } => Err(Error::new(
             sqlstate::FEATURE_NOT_SUPPORTED,
             "feature not supported: UPDATE/DELETE not executed yet",
         )),
@@ -230,6 +234,42 @@ fn insert(
     let n = built.len();
     target.append(built);
     Ok(n)
+}
+
+/// Apaga as linhas que casam com o filtro. Devolve quantas foram apagadas.
+fn delete(
+    db: &mut Database,
+    session: &Session,
+    table_name: &TableName,
+    filter: Option<&Expr>,
+) -> Result<usize> {
+    let path = session.search_path();
+    let table = db.table(table_name, path)?;
+    if let Some(f) = filter {
+        expect_boolean(check_expr(f, Some(table))?, "WHERE")?;
+    }
+    let posicoes = matching_positions(table, filter)?;
+    let n = posicoes.len();
+    db.table_mut(table_name, path)?.delete(&posicoes);
+    Ok(n)
+}
+
+/// Posições das linhas que passam no filtro, em ordem. Usa o índice quando ele responde.
+fn matching_positions(table: &Table, filter: Option<&Expr>) -> Result<Vec<usize>> {
+    let cols = table.columns.as_slice();
+    let candidatas = candidates(table, filter).unwrap_or_else(|| (0..table.rows().len()).collect());
+    let mut out = Vec::new();
+    for p in candidatas {
+        let row = &table.rows()[p];
+        let keep = match filter {
+            None => true,
+            Some(f) => passes(&eval(f, row, cols)?),
+        };
+        if keep {
+            out.push(p);
+        }
+    }
+    Ok(out)
 }
 
 /// Para cada valor da linha de entrada, o índice da coluna da tabela que ele preenche.

@@ -97,6 +97,19 @@ impl PkIndex {
         self.map.insert(key, pos);
     }
 
+    pub(crate) fn remove(&mut self, key: &IndexKey) {
+        self.map.remove(key);
+    }
+
+    /// Desconta, de cada posição restante, quantas linhas removidas vinham antes dela.
+    /// As entradas das linhas removidas precisam ter saído antes (ver `remove`).
+    /// `removed` está ordenado e sem repetição.
+    pub(crate) fn shift_after_delete(&mut self, removed: &[usize]) {
+        for pos in self.map.values_mut() {
+            *pos -= removed.partition_point(|&r| r < *pos);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn entries(&self) -> HashMap<IndexKey, usize> {
         self.map.clone()

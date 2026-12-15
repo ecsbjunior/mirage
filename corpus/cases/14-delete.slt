@@ -1,0 +1,37 @@
+# DELETE: tag, filtro por chave e ordem das linhas restantes.
+
+statement ok
+CREATE TABLE apagar_pk (id int4 PRIMARY KEY, nome text);
+
+statement ok
+INSERT INTO apagar_pk VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd');
+
+statement ok
+DELETE FROM apagar_pk WHERE id = 2;
+
+query T
+SELECT nome FROM apagar_pk ORDER BY id
+----
+a
+c
+d
+
+# Chave apagada volta a ser livre.
+statement ok
+INSERT INTO apagar_pk VALUES (2, 'de novo');
+
+query T
+SELECT nome FROM apagar_pk WHERE id = 2
+----
+de novo
+
+statement ok
+DELETE FROM apagar_pk WHERE nome = 'nada';
+
+query I
+SELECT id FROM apagar_pk WHERE id > 0 ORDER BY id
+----
+1
+2
+3
+4
