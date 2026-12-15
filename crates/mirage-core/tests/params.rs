@@ -232,6 +232,65 @@ mod params {
     }
 
     #[test]
+    fn id_igual_a_parametro_usa_a_chave_primaria() {
+        let mut db = Database::new();
+        let mut s = Session::new();
+        execute(
+            &mut db,
+            &mut s,
+            Statement::CreateTable {
+                name: TableName::unqualified("pk_t"),
+                columns: vec![
+                    Column {
+                        primary_key: true,
+                        ..Column::new("id", DataType::Int4, true)
+                    },
+                    Column::new("nome", DataType::Text, false),
+                ],
+                if_not_exists: false,
+            },
+        )
+        .unwrap();
+        let linhas = (1..=3)
+            .map(|i| {
+                vec![
+                    mirage_core::Expr::Literal(Value::Int4(i)),
+                    mirage_core::Expr::Literal(Value::Text(format!("n{i}"))),
+                ]
+            })
+            .collect();
+        execute(
+            &mut db,
+            &mut s,
+            Statement::Insert {
+                table: TableName::unqualified("pk_t"),
+                columns: None,
+                rows: linhas,
+            },
+        )
+        .unwrap();
+        let stmt = Statement::Select(Select {
+            from: Some(TableName::unqualified("pk_t")),
+            projection: vec![SelectItem::Wildcard],
+            filter: Some(Expr::Compare {
+                op: CmpOp::Eq,
+                left: Box::new(Expr::Column("id".into())),
+                right: Box::new(param(1)),
+            }),
+            order_by: vec![],
+            limit: None,
+            offset: None,
+        });
+        let p = prepare(&db, &s, stmt, &[]).unwrap();
+        let bound = bind(&p, vec![Value::Int4(2)]).unwrap();
+        let r = execute(&mut db, &mut s, bound).unwrap();
+        assert_eq!(r.rows, vec![vec![Value::Int4(2), Value::Text("n2".into())]]);
+        let bound = bind(&p, vec![Value::Int8(77)]).unwrap();
+        let r = execute(&mut db, &mut s, bound).unwrap();
+        assert!(r.rows.is_empty());
+    }
+
+    #[test]
     fn bind_quantidade_errada_gera_08p01() {
         let (db, s) = setup();
         let stmt = select(

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use crate::catalog::{Column, Database, Table, TableName};
 use crate::error::{Error, Result, sqlstate};
-use crate::index::IndexKey;
+use crate::index::{IndexKey, Probe};
 use crate::plan::{
     CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement,
     for_each_expr_mut, visit_mut,
@@ -363,9 +363,12 @@ fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<Quer
 
     // Sem FROM, a consulta age sobre uma única linha vazia (como `SELECT 1`).
     let unit_row: Vec<Vec<Value>> = vec![Vec::new()];
-    let source: &[Vec<Value>] = match table {
-        Some(t) => t.rows(),
-        None => &unit_row,
+    let source: Vec<&Vec<Value>> = match table {
+        Some(t) => match candidates(t, select.filter.as_ref()) {
+            Some(posicoes) => posicoes.into_iter().map(|p| &t.rows()[p]).collect(),
+            None => t.rows().iter().collect(),
+        },
+        None => unit_row.iter().collect(),
     };
 
     // 1. Filtro (WHERE): só entra a linha cuja condição é verdadeira.
@@ -421,6 +424,43 @@ fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<Quer
         rows,
         command_tag: format!("SELECT {n}"),
     })
+}
+
+/// Posições das linhas que podem casar com o filtro, pelo índice da chave primária.
+/// `None` quer dizer varredura completa. O filtro inteiro é avaliado depois sobre essas linhas,
+/// então o resultado é o mesmo da varredura.
+fn candidates(table: &Table, filter: Option<&Expr>) -> Option<Vec<usize>> {
+    let probe = chave_do_filtro(table, filter?)?;
+    match probe {
+        Probe::Varrer => None,
+        Probe::Nenhuma => Some(Vec::new()),
+        Probe::Key(key) => Some(table.pk_lookup(&key).into_iter().collect()),
+    }
+}
+
+/// Procura `chave = valor` no filtro, direto ou dentro de um `AND`. Só a coluna da chave conta.
+fn chave_do_filtro(table: &Table, filter: &Expr) -> Option<Probe> {
+    match filter {
+        Expr::And(a, b) => chave_do_filtro(table, a).or_else(|| chave_do_filtro(table, b)),
+        Expr::Compare {
+            op: CmpOp::Eq,
+            left,
+            right,
+        } => {
+            let pk = table.pk_column()?;
+            let nome = &table.columns[pk].name;
+            let valor = match (left.as_ref(), right.as_ref()) {
+                (Expr::Column(c), Expr::Literal(v)) | (Expr::Literal(v), Expr::Column(c))
+                    if c == nome =>
+                {
+                    v
+                }
+                _ => return None,
+            };
+            Some(IndexKey::probe(valor, table.columns[pk].ty))
+        }
+        _ => None,
+    }
 }
 
 /// Avalia `LIMIT`/`OFFSET`: `None` quando ausente ou `NULL`; erro se negativo ou não inteiro.

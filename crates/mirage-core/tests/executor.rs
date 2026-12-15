@@ -624,3 +624,119 @@ fn chave_serial_avanca_e_detecta_duplicata_manual() {
     // O serial gerou 3 e a chave já existe: 23505, como no Postgres.
     assert_eq!(err.unwrap_err().code(), "23505");
 }
+
+/// Duas tabelas com as mesmas linhas, uma com chave primária e outra sem: as consultas por
+/// igualdade têm de dar o mesmo resultado nas duas.
+fn tabelas_com_e_sem_chave() -> (Database, Session) {
+    let mut db = Database::new();
+    let mut s = Session::new();
+    let com = Statement::CreateTable {
+        name: TableName::unqualified("com"),
+        columns: vec![chave_int4(), col("nome", DataType::Text, false)],
+        if_not_exists: false,
+    };
+    let sem = Statement::CreateTable {
+        name: TableName::unqualified("sem"),
+        columns: vec![
+            col("id", DataType::Int4, false),
+            col("nome", DataType::Text, false),
+        ],
+        if_not_exists: false,
+    };
+    execute(&mut db, &mut s, com).unwrap();
+    execute(&mut db, &mut s, sem).unwrap();
+    let linhas: Vec<Vec<Value>> = (1..=10)
+        .map(|i| vec![Value::Int4(i), text(if i % 2 == 0 { "x" } else { "y" })])
+        .collect();
+    for nome in ["com", "sem"] {
+        inserir(&mut db, &mut s, nome, linhas.clone()).unwrap();
+    }
+    (db, s)
+}
+
+fn filtrar(
+    db: &mut Database,
+    s: &mut Session,
+    tabela: &str,
+    filtro: Expr,
+) -> Result<Vec<Vec<Value>>, &'static str> {
+    let mut select = select_all(TableName::unqualified(tabela));
+    select.filter = Some(filtro);
+    execute(db, s, Statement::Select(select))
+        .map(|r| r.rows)
+        .map_err(|e| e.code())
+}
+
+fn igual(a: Expr, b: Expr) -> Expr {
+    Expr::Compare {
+        op: CmpOp::Eq,
+        left: Box::new(a),
+        right: Box::new(b),
+    }
+}
+
+fn coluna_id() -> Expr {
+    Expr::Column("id".into())
+}
+
+fn lit(v: Value) -> Expr {
+    Expr::Literal(v)
+}
+
+#[test]
+fn consulta_por_chave_da_o_mesmo_resultado_que_a_varredura() {
+    let casos: Vec<(&str, Expr)> = vec![
+        ("id = 5", igual(coluna_id(), lit(Value::Int4(5)))),
+        ("5 = id", igual(lit(Value::Int4(5)), coluna_id())),
+        (
+            "id = 5 AND nome = 'x'",
+            Expr::And(
+                Box::new(igual(coluna_id(), lit(Value::Int4(5)))),
+                Box::new(igual(Expr::Column("nome".into()), lit(text("x")))),
+            ),
+        ),
+        (
+            "id = 5 AND nome = 'y' (não casa)",
+            Expr::And(
+                Box::new(igual(coluna_id(), lit(Value::Int4(5)))),
+                Box::new(igual(Expr::Column("nome".into()), lit(text("y")))),
+            ),
+        ),
+        ("id = NULL", igual(coluna_id(), lit(Value::Null))),
+        (
+            "id = 99999999999 (fora do int4)",
+            igual(coluna_id(), lit(Value::Int8(9_999_999_999))),
+        ),
+        ("id = 1.0", igual(coluna_id(), lit(Value::Float8(1.0)))),
+        ("id = 'abc'", igual(coluna_id(), lit(text("abc")))),
+    ];
+    for (rotulo, filtro) in casos {
+        let (mut db, mut s) = tabelas_com_e_sem_chave();
+        let com = filtrar(&mut db, &mut s, "com", filtro.clone());
+        let sem = filtrar(&mut db, &mut s, "sem", filtro);
+        assert_eq!(com, sem, "caso: {rotulo}");
+    }
+}
+
+#[test]
+fn consulta_por_chave_acha_a_linha_e_sem_chave_devolve_vazio() {
+    let (mut db, mut s) = tabelas_com_e_sem_chave();
+    let achou = filtrar(
+        &mut db,
+        &mut s,
+        "com",
+        igual(coluna_id(), lit(Value::Int4(5))),
+    )
+    .unwrap();
+    assert_eq!(achou, vec![vec![Value::Int4(5), text("y")]]);
+    let nada = filtrar(
+        &mut db,
+        &mut s,
+        "com",
+        igual(coluna_id(), lit(Value::Int4(42))),
+    )
+    .unwrap();
+    assert!(nada.is_empty());
+    let nulo = filtrar(&mut db, &mut s, "com", igual(coluna_id(), lit(Value::Null))).unwrap();
+    assert!(nulo.is_empty());
+}

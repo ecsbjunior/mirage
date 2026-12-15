@@ -1,0 +1,79 @@
+# Chave primária com índice: consultas por igualdade dão o mesmo resultado da varredura.
+
+statement ok
+CREATE TABLE pk_i (id int4 PRIMARY KEY, nome text);
+
+statement ok
+INSERT INTO pk_i VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+query T
+SELECT nome FROM pk_i WHERE id = 2
+----
+b
+
+query T
+SELECT nome FROM pk_i WHERE 2 = id
+----
+b
+
+query T
+SELECT nome FROM pk_i WHERE id = 2 AND nome = 'b'
+----
+b
+
+query T
+SELECT nome FROM pk_i WHERE id = 2 AND nome = 'z'
+----
+
+query T
+SELECT nome FROM pk_i WHERE id = 99
+----
+
+query T
+SELECT nome FROM pk_i WHERE id = NULL
+----
+
+query T
+SELECT nome FROM pk_i WHERE id = 1.0
+----
+a
+
+# Fora do intervalo de int4: nenhuma linha, sem erro.
+query T
+SELECT nome FROM pk_i WHERE id = 9999999999
+----
+
+# Duplicata no mesmo lote não grava nada.
+statement error 23505
+INSERT INTO pk_i VALUES (4, 'd'), (4, 'e');
+
+query I
+SELECT id FROM pk_i ORDER BY id
+----
+1
+2
+3
+
+# Depois da falha, a chave 4 continua livre.
+statement ok
+INSERT INTO pk_i VALUES (4, 'd');
+
+query T
+SELECT nome FROM pk_i WHERE id = 4
+----
+d
+
+# Chave de texto: mesma verificação.
+statement ok
+CREATE TABLE pk_t (codigo text PRIMARY KEY);
+
+statement ok
+INSERT INTO pk_t VALUES ('ab');
+
+statement error 23505
+INSERT INTO pk_t VALUES ('ab');
+
+query T
+SELECT codigo FROM pk_t WHERE codigo = 'ab'
+----
+ab
