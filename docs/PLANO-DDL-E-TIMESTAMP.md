@@ -1,6 +1,6 @@
 # Plano: DROP TABLE, ALTER TABLE ADD COLUMN, CREATE INDEX e timestamp
 
-Status: planejado e revisado (segunda versão, após revisão com o advisor; a revisão veio depois do primeiro commit deste plano). Etapas marcadas conforme forem verificadas e commitadas.
+Status: concluído (etapas A a E). Commits: A `50c5eea`, B `0b8a88c`, C `db78779`, D `9a6edef`, E `881c9cc` e `d38f72a`. A revisão com o advisor veio depois do primeiro commit deste plano (`ea6a0f7`).
 
 ## 1. Escopo
 

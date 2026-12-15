@@ -52,6 +52,8 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 
 ## Já concluídos nesta frente
 
+- DROP TABLE, ALTER TABLE ADD COLUMN, CREATE/DROP INDEX, UNIQUE (inline, de tabela e por ALTER), timestamp e timestamptz, e o knex com DDL e datas (plano em `docs/PLANO-DDL-E-TIMESTAMP.md`, commits `50c5eea`, `0b8a88c`, `db78779`, `9a6edef`, `881c9cc`, `d38f72a`). Índice não único ainda não acelera consultas.
+- Bench após a etapa de índices: C2 lote de 10.000 com PK 104,2 ms (antes 103,7), sem PK 102,3 ms (antes 101,9). Diferença de 0,5%, dentro do limite de 10%.
 - Transações: BEGIN, COMMIT e ROLLBACK, `knex.transaction`, e transação abortada com `25P02` (etapas 1 a 4 de `docs/PLANO-TRANSACOES.md`).
 - Uma só chave primária por tabela, com 42P16 (commit `95fbd76`).
 - Índice hash na chave primária: lote de 10.000 com PK ficou em 1,02 vez o lote sem PK, antes 2,33 (`bench/resultados/pk-indice.md`).
