@@ -112,3 +112,27 @@ fn estendido_search_path_isolado_por_conexao() {
     assert_eq!(a.query("SELECT x FROM t", &[]).unwrap().len(), 1);
     assert_eq!(b.query("SELECT x FROM t", &[]).unwrap().len(), 0);
 }
+
+#[test]
+fn estendido_update_e_delete_devolvem_linhas_afetadas() {
+    let port = start_server();
+    let mut c = connect_with(port, None);
+    c.batch_execute("CREATE TABLE ud (id int4 PRIMARY KEY, nome text)")
+        .unwrap();
+    c.execute("INSERT INTO ud VALUES ($1, $2)", &[&10i32, &"a"])
+        .unwrap();
+    c.execute("INSERT INTO ud VALUES ($1, $2)", &[&11i32, &"b"])
+        .unwrap();
+    let n = c
+        .execute("UPDATE ud SET nome = $1 WHERE id = $2", &[&"novo", &10i32])
+        .unwrap();
+    assert_eq!(n, 1);
+    let zero = c
+        .execute("UPDATE ud SET nome = $1 WHERE id = $2", &[&"x", &99i32])
+        .unwrap();
+    assert_eq!(zero, 0);
+    let apagadas = c
+        .execute("DELETE FROM ud WHERE id = $1", &[&11i32])
+        .unwrap();
+    assert_eq!(apagadas, 1);
+}

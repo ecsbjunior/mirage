@@ -105,3 +105,23 @@ test('pool com 3 conexões em paralelo, cada uma com search_path próprio', asyn
     await pool.end();
   }
 });
+
+test('update e delete: rowCount e command vêm da tag pelo protocolo', async () => {
+  const client = await conectar();
+  try {
+    await client.query('create table ud_wire (id int4 primary key, nome text)');
+    await client.query('insert into ud_wire values (1, $1), (2, $2)', ['a', 'b']);
+    const up = await client.query('update ud_wire set nome = $1 where id = $2', ['novo', 1]);
+    assert.equal(up.rowCount, 1);
+    assert.equal(up.command, 'UPDATE');
+    const zero = await client.query('update ud_wire set nome = $1 where id = $2', ['x', 99]);
+    assert.equal(zero.rowCount, 0);
+    const del = await client.query('delete from ud_wire where id = $1', [2]);
+    assert.equal(del.rowCount, 1);
+    assert.equal(del.command, 'DELETE');
+    const { rows } = await client.query('select id, nome from ud_wire');
+    assert.deepEqual(rows, [{ id: 1, nome: 'novo' }]);
+  } finally {
+    await client.end();
+  }
+});

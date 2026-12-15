@@ -106,15 +106,26 @@ pub fn to_response(result: QueryResult, format_of: impl Fn(usize) -> FieldFormat
     Response::Query(response)
 }
 
-/// `INSERT 0 n` vira a tag com OID 0 e n linhas, como o protocolo espera.
+/// `INSERT 0 n` vira a tag com OID 0 e n linhas, como o protocolo espera. `UPDATE n` e `DELETE n`
+/// levam as linhas afetadas.
 fn execution_tag(command_tag: &str) -> Tag {
-    match command_tag
+    if let Some(n) = command_tag
         .strip_prefix("INSERT 0 ")
-        .and_then(|n| n.parse().ok())
+        .and_then(|n| n.parse::<usize>().ok())
     {
-        Some(n) => Tag::new("INSERT").with_oid(0).with_rows(n),
-        None => Tag::new(command_tag),
+        return Tag::new("INSERT").with_oid(0).with_rows(n);
     }
+    // `UPDATE n` e `DELETE n`: a tag do protocolo leva o número de linhas afetadas.
+    for nome in ["UPDATE", "DELETE"] {
+        if let Some(n) = command_tag
+            .strip_prefix(nome)
+            .and_then(|r| r.strip_prefix(' '))
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            return Tag::new(nome).with_rows(n);
+        }
+    }
+    Tag::new(command_tag)
 }
 
 /// Erro de SQL. Severidade `ERROR`: a conexão continua.
