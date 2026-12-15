@@ -281,7 +281,7 @@ Tudo é **[Sugestão]**, salvo indicação.
 - **Tag de `SHOW`:** o `pgwire` acrescenta o número de linhas à tag, então sai `SHOW 1` onde o Postgres manda `SHOW`. O valor é o mesmo.
 - **OID do `varchar`:** `varchar(n)` vai como `text` (OID 25). O Postgres usa `varchar` (1043). Não afeta o knex.
 - **Portal suspenso (`max_rows`):** o `pgwire` guarda o stream do resultado e envia por partes, mas não há teste para isso.
-- **`select version();`:** o knex 3.3 não emite essa consulta sozinho. A regex de versão é coberta pelo teste de `sessao`.
+- **`select version();`:** o knex 3.3 manda essa consulta ao abrir cada conexão (`checkVersion`, em `acquireRawConnection`). O `DEBUG=knex:query` não a mostra, porque é uma consulta interna. A regex de versão é coberta pelo teste de `sessao`, e os testes de wire passam por esse caminho.
 - **`serial`:** o contador avança quando um INSERT falha, como no Postgres. Um valor explícito não move o contador, também como no Postgres. Chave com mais de uma coluna é `0A000` (o Postgres aceita).
 
 ### Riscos
