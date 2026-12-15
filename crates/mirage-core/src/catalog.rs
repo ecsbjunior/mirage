@@ -189,6 +189,9 @@ impl Schema {
 #[derive(Debug, Clone)]
 pub struct Database {
     schemas: BTreeMap<String, Schema>,
+    /// Incrementado a cada comando de escrita no banco compartilhado. `COMMIT` usa para
+    /// detectar escrita concorrente.
+    version: u64,
 }
 
 impl Database {
@@ -196,7 +199,18 @@ impl Database {
     pub fn new() -> Self {
         let mut schemas = BTreeMap::new();
         schemas.insert("public".to_owned(), Schema::default());
-        Self { schemas }
+        Self {
+            schemas,
+            version: 0,
+        }
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub(crate) fn set_version(&mut self, version: u64) {
+        self.version = version;
     }
 
     pub fn schema(&self, name: &str) -> Option<&Schema> {

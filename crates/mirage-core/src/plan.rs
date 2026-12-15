@@ -142,6 +142,12 @@ pub enum Statement {
         table: TableName,
         filter: Option<Expr>,
     },
+    /// `BEGIN` (ou `START TRANSACTION`): abre uma transação na sessão.
+    Begin,
+    /// `COMMIT` (ou `END`): confirma a transação da sessão.
+    Commit,
+    /// `ROLLBACK` (ou `ABORT`): desfaz a transação da sessão.
+    Rollback,
     /// INSERT, UPDATE ou DELETE com `RETURNING`: a projeção vale para cada linha afetada
     /// (as novas, em INSERT e UPDATE; as apagadas, em DELETE).
     Returning {

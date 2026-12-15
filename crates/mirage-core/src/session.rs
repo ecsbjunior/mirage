@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::catalog::Database;
 use crate::error::{Error, Result, sqlstate};
 
 /// Versão anunciada pelo servidor. Deve bater com a major do Postgres usado na fidelidade.
@@ -14,6 +15,18 @@ pub struct Session {
     search_path: Vec<String>,
     database: String,
     gucs: BTreeMap<&'static str, String>,
+    /// Transação aberta: cópia privada do banco, tirada no `BEGIN`.
+    tx: Option<Transaction>,
+}
+
+/// Transação aberta de uma sessão. Os comandos rodam sobre `db`, a cópia do `BEGIN`.
+#[derive(Debug, Clone)]
+pub struct Transaction {
+    pub(crate) db: Database,
+    /// Versão do banco compartilhado quando a transação começou.
+    pub(crate) base_version: u64,
+    /// Erro dentro da transação: os comandos seguintes falham até `ROLLBACK`.
+    pub(crate) failed: bool,
 }
 
 /// GUCs conhecidos e seus valores padrão. `search_path` tem tratamento próprio.
@@ -41,7 +54,26 @@ impl Session {
                 .iter()
                 .map(|(k, v)| (*k, (*v).to_owned()))
                 .collect(),
+            tx: None,
         }
+    }
+
+    /// Há transação aberta nesta sessão.
+    pub fn in_transaction(&self) -> bool {
+        self.tx.is_some()
+    }
+
+    /// O banco que esta sessão enxerga: a cópia da transação, se houver; senão, o compartilhado.
+    pub(crate) fn visible<'a>(&'a self, shared: &'a Database) -> &'a Database {
+        self.tx.as_ref().map_or(shared, |t| &t.db)
+    }
+
+    pub(crate) fn take_transaction(&mut self) -> Option<Transaction> {
+        self.tx.take()
+    }
+
+    pub(crate) fn put_transaction(&mut self, tx: Transaction) {
+        self.tx = Some(tx);
     }
 
     pub fn search_path(&self) -> &[String] {

@@ -8,11 +8,96 @@ use crate::plan::{
     AggFunc, CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement,
     for_each_expr_mut, visit_mut,
 };
-use crate::session::{SERVER_VERSION, Session};
+use crate::session::{SERVER_VERSION, Session, Transaction};
 use crate::types::{DataType, Value};
 
 /// Executa um comando sobre o banco, no contexto da sessão.
+/// Executa um comando na sessão. Fora de transação, escreve direto no banco compartilhado.
+/// Dentro de uma transação (`BEGIN` ... `COMMIT`), roda sobre a cópia da transação.
 pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
+    match stmt {
+        Statement::Begin => return Ok(begin(db, session)),
+        Statement::Commit => return commit(db, session),
+        Statement::Rollback => {
+            session.take_transaction();
+            return Ok(command("ROLLBACK"));
+        }
+        _ => {}
+    }
+    if let Some(mut tx) = session.take_transaction() {
+        if tx.failed {
+            session.put_transaction(tx);
+            return Err(Error::new(
+                sqlstate::IN_FAILED_SQL_TRANSACTION,
+                "current transaction is aborted, commands ignored until end of transaction block",
+            ));
+        }
+        let resultado = run(&mut tx.db, session, stmt);
+        if resultado.is_err() {
+            tx.failed = true;
+        }
+        session.put_transaction(tx);
+        return resultado;
+    }
+    let escreve = escreve(&stmt);
+    let resultado = run(db, session, stmt);
+    if escreve && resultado.is_ok() {
+        let v = db.version() + 1;
+        db.set_version(v);
+    }
+    resultado
+}
+
+/// Comandos que alteram o banco (DDL ou DML).
+fn escreve(stmt: &Statement) -> bool {
+    match stmt {
+        Statement::Insert { .. }
+        | Statement::Update { .. }
+        | Statement::Delete { .. }
+        | Statement::CreateTable { .. }
+        | Statement::CreateSchema { .. }
+        | Statement::DropSchema { .. } => true,
+        Statement::Returning { stmt, .. } => escreve(stmt),
+        _ => false,
+    }
+}
+
+/// `BEGIN`: tira a cópia do banco. Dentro de transação, só devolve a tag (como o Postgres,
+/// que apenas avisa).
+fn begin(db: &Database, session: &mut Session) -> QueryResult {
+    if !session.in_transaction() {
+        session.put_transaction(Transaction {
+            db: db.clone(),
+            base_version: db.version(),
+            failed: false,
+        });
+    }
+    command("BEGIN")
+}
+
+/// `COMMIT`: troca o banco compartilhado pela cópia, se ninguém escreveu desde o `BEGIN`.
+/// Numa transação abortada, o resultado é `ROLLBACK`, como no Postgres. Sem transação, `COMMIT`.
+fn commit(db: &mut Database, session: &mut Session) -> Result<QueryResult> {
+    let Some(tx) = session.take_transaction() else {
+        return Ok(command("COMMIT"));
+    };
+    if tx.failed {
+        return Ok(command("ROLLBACK"));
+    }
+    if db.version() != tx.base_version {
+        return Err(Error::new(
+            sqlstate::SERIALIZATION_FAILURE,
+            "could not serialize access due to concurrent update",
+        ));
+    }
+    let mut nova = tx.db;
+    nova.set_version(db.version() + 1);
+    *db = nova;
+    Ok(command("COMMIT"))
+}
+
+/// Executa um comando sobre `db` (o banco da transação, ou o compartilhado).
+fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
     let stmt = resolve_functions(stmt, db, session)?;
     match stmt {
         Statement::SetGuc { name, value } => {
@@ -80,6 +165,9 @@ pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Res
             let (n, _) = update(db, session, &table, &assignments, filter.as_ref(), false)?;
             Ok(command(&format!("UPDATE {n}")))
         }
+        Statement::Begin | Statement::Commit | Statement::Rollback => {
+            unreachable!("comandos de controle são tratados em execute")
+        }
     }
 }
 
@@ -144,6 +232,7 @@ fn undefined_function(name: &str) -> Error {
 /// Comandos sem linhas devolvem vazio. Erros de coluna e de tipo aparecem aqui,
 /// como no `Describe` do Postgres.
 pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Vec<ColumnMeta>> {
+    let db = session.visible(db);
     match stmt {
         Statement::Select(select) => {
             let table = match &select.from {

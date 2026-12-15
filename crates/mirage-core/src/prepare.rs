@@ -27,6 +27,7 @@ pub fn prepare(
     stmt: Statement,
     declared: &[Option<DataType>],
 ) -> Result<Prepared> {
+    let db = session.visible(db);
     let path = session.search_path();
     let mut inf = Inference::default();
 
