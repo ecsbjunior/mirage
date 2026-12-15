@@ -240,6 +240,37 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 del.returning.as_deref(),
             )
         }
+        S::StartTransaction {
+            modes,
+            modifier,
+            statements,
+            ..
+        } => {
+            if !modes.is_empty() {
+                return unsupported("BEGIN com modo de isolamento ou acesso");
+            }
+            if modifier.is_some() {
+                return unsupported("BEGIN DEFERRED, IMMEDIATE ou EXCLUSIVE");
+            }
+            if !statements.is_empty() {
+                return unsupported("BEGIN ... END com comandos dentro");
+            }
+            Ok(Statement::Begin)
+        }
+        S::Commit {
+            chain, modifier, ..
+        } => {
+            if chain || modifier.is_some() {
+                return unsupported("COMMIT AND CHAIN");
+            }
+            Ok(Statement::Commit)
+        }
+        S::Rollback { chain, savepoint } => {
+            if chain || savepoint.is_some() {
+                return unsupported("ROLLBACK AND CHAIN ou ROLLBACK TO SAVEPOINT");
+            }
+            Ok(Statement::Rollback)
+        }
         S::Insert(ins) => {
             if ins.on.is_some() || ins.or.is_some() || ins.replace_into {
                 return unsupported("INSERT com ON CONFLICT");
