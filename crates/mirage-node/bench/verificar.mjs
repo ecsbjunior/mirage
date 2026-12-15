@@ -17,7 +17,8 @@ export async function rodarFilho(lib, cenarioId, { modo = 'conferir', n, extra =
   const args = [PROCESSO, '--lib', lib, '--cenario', cenarioId, '--modo', modo];
   if (n !== undefined) args.push('--n', String(n));
   args.push(...extra);
-  const { stdout } = await execFileAsync(process.execPath, args, {
+  // --expose-gc: o modo medir chama gc() entre as janelas de tempo.
+  const { stdout } = await execFileAsync(process.execPath, ['--expose-gc', ...args], {
     maxBuffer: 256 * 1024 * 1024,
     timeout: 15 * 60 * 1000,
   });
