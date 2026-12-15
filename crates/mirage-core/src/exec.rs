@@ -174,24 +174,49 @@ fn insert(
     rows: Vec<Vec<Expr>>,
 ) -> Result<usize> {
     let path = session.search_path();
+    // `None` marca `DEFAULT`: o valor da coluna sai do padrão, se houver.
     let rows = rows
         .iter()
         .map(|row| {
             row.iter()
-                .map(|e| eval(e, &[], &[]))
-                .collect::<Result<Vec<Value>>>()
+                .map(|e| match e {
+                    Expr::Default => Ok(None),
+                    other => eval(other, &[], &[]).map(Some),
+                })
+                .collect::<Result<Vec<Option<Value>>>>()
         })
         .collect::<Result<Vec<_>>>()?;
-    // Valida tudo antes de escrever: se uma linha falha, nenhuma é inserida.
-    let built = {
-        let table = db.table(table_name, path)?;
-        let targets = insert_targets(table, columns, &rows)?;
-        rows.into_iter()
-            .map(|values| build_row(table, &targets, values))
-            .collect::<Result<Vec<_>>>()?
-    };
+
+    let table = db.table(table_name, path)?;
+    let targets = insert_targets(table, columns, &rows)?;
+    // Como no Postgres, o contador de `serial` avança mesmo quando o INSERT falha.
+    let mut serials: Vec<Option<i64>> = table.columns.iter().map(|c| c.serial_next).collect();
+    let mut built: Vec<Vec<Value>> = Vec::with_capacity(rows.len());
+    let mut failure = None;
+    for values in rows {
+        match build_row(table, &targets, values, &mut serials) {
+            Ok(row) => {
+                if let Err(e) = check_primary_keys(table, &built, &row) {
+                    failure = Some(e);
+                    break;
+                }
+                built.push(row);
+            }
+            Err(e) => {
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+    let target = db.table_mut(table_name, path)?;
+    for (col, next) in target.columns.iter_mut().zip(serials) {
+        col.serial_next = next;
+    }
+    if let Some(e) = failure {
+        return Err(e);
+    }
     let n = built.len();
-    db.table_mut(table_name, path)?.rows_mut().extend(built);
+    target.rows_mut().extend(built);
     Ok(n)
 }
 
@@ -199,7 +224,7 @@ fn insert(
 fn insert_targets(
     table: &Table,
     columns: Option<&[String]>,
-    rows: &[Vec<Value>],
+    rows: &[Vec<Option<Value>>],
 ) -> Result<Vec<usize>> {
     let targets: Vec<usize> = match columns {
         None => (0..table.columns.len()).collect(),
@@ -241,13 +266,30 @@ fn insert_targets(
     Ok(targets)
 }
 
-fn build_row(table: &Table, targets: &[usize], values: Vec<Value>) -> Result<Vec<Value>> {
-    let mut row = vec![Value::Null; table.columns.len()];
+/// Monta a linha. Coluna sem valor (faltante ou `DEFAULT`) usa `serial`, o padrão ou NULL.
+fn build_row(
+    table: &Table,
+    targets: &[usize],
+    values: Vec<Option<Value>>,
+    serials: &mut [Option<i64>],
+) -> Result<Vec<Value>> {
+    let mut given: Vec<Option<Value>> = vec![None; table.columns.len()];
     for (target, value) in targets.iter().zip(values) {
-        row[*target] = value;
+        given[*target] = value;
     }
-    for (col, value) in table.columns.iter().zip(row.iter_mut()) {
-        if value.is_null() {
+    let mut row = Vec::with_capacity(table.columns.len());
+    for (i, (col, value)) in table.columns.iter().zip(given).enumerate() {
+        let value = match value {
+            Some(v) => v,
+            None => match serials[i] {
+                Some(next) => {
+                    serials[i] = Some(next + 1);
+                    Value::Int8(next).coerce_to(col.ty)?
+                }
+                None => col.default.clone().unwrap_or(Value::Null),
+            },
+        };
+        let value = if value.is_null() {
             if col.not_null {
                 return Err(Error::new(
                     sqlstate::NOT_NULL_VIOLATION,
@@ -257,12 +299,47 @@ fn build_row(table: &Table, targets: &[usize], values: Vec<Value>) -> Result<Vec
                     ),
                 ));
             }
+            Value::Null
         } else {
-            let v = std::mem::replace(value, Value::Null);
-            *value = v.coerce_to(col.ty)?;
-        }
+            let value = value.coerce_to(col.ty)?;
+            if let (Value::Text(text), Some(max)) = (&value, col.max_len)
+                && text.chars().count() > max
+            {
+                return Err(Error::new(
+                    sqlstate::STRING_DATA_RIGHT_TRUNCATION,
+                    format!("value too long for type character varying({max})"),
+                ));
+            }
+            value
+        };
+        row.push(value);
     }
     Ok(row)
+}
+
+/// Chave primária: valor já existente na tabela ou em uma linha anterior do mesmo INSERT.
+fn check_primary_keys(table: &Table, pending: &[Vec<Value>], row: &[Value]) -> Result<()> {
+    for (i, col) in table.columns.iter().enumerate() {
+        if !col.primary_key {
+            continue;
+        }
+        let key = &row[i];
+        let taken = table
+            .rows()
+            .iter()
+            .chain(pending.iter())
+            .any(|other| &other[i] == key);
+        if taken {
+            return Err(Error::new(
+                sqlstate::UNIQUE_VIOLATION,
+                format!(
+                    "duplicate key value violates unique constraint \"{}_pkey\"",
+                    table.name
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<QueryResult> {
@@ -394,6 +471,7 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
         },
         // Tipo do parâmetro só é conhecido com o bind (etapa 2).
         Expr::Param(_) => None,
+        Expr::Default => return Err(default_outside_insert()),
         Expr::Not(e) => {
             expect_boolean(check_expr(e, table)?, "NOT")?;
             Some(DataType::Bool)
@@ -523,8 +601,16 @@ fn compare_keys(
 }
 
 /// Avalia uma expressão sobre uma linha. Segue a lógica de três valores do SQL.
+fn default_outside_insert() -> Error {
+    Error::new(
+        sqlstate::FEATURE_NOT_SUPPORTED,
+        "DEFAULT is only allowed in VALUES of INSERT",
+    )
+}
+
 fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value> {
     Ok(match expr {
+        Expr::Default => return Err(default_outside_insert()),
         Expr::Column(name) => {
             let idx = cols.iter().position(|c| &c.name == name).ok_or_else(|| {
                 Error::new(

@@ -1,0 +1,146 @@
+# DDL que o knex gera: varchar(n), serial, PRIMARY KEY, DEFAULT e IN
+
+statement ok
+CREATE TABLE v (id int4 NOT NULL, nome varchar(3), livre varchar);
+
+statement ok
+INSERT INTO v VALUES (1, 'abc', 'qualquer tamanho');
+
+statement error 22001
+INSERT INTO v VALUES (2, 'abcd', 'x');
+
+statement ok
+INSERT INTO v VALUES (2, NULL, 'ok');
+
+query IT
+SELECT id, nome FROM v ORDER BY id
+----
+1	abc
+2	NULL
+
+statement ok
+CREATE TABLE s (id serial, nome text);
+
+statement ok
+INSERT INTO s (nome) VALUES ('a'), ('b');
+
+statement ok
+INSERT INTO s VALUES (10, 'explicito');
+
+statement ok
+INSERT INTO s (nome) VALUES ('c');
+
+statement ok
+INSERT INTO s VALUES (DEFAULT, 'd');
+
+query IT
+SELECT id, nome FROM s ORDER BY id
+----
+1	a
+2	b
+3	c
+4	d
+10	explicito
+
+statement ok
+CREATE TABLE sp (id serial PRIMARY KEY, nome text);
+
+statement ok
+INSERT INTO sp (nome) VALUES ('a');
+
+statement ok
+INSERT INTO sp VALUES (2, 'explicito');
+
+statement error 23505
+INSERT INTO sp (nome) VALUES ('b');
+
+statement ok
+INSERT INTO sp (nome) VALUES ('c');
+
+query IT
+SELECT id, nome FROM sp ORDER BY id
+----
+1	a
+2	explicito
+3	c
+
+statement ok
+CREATE TABLE k (id int4 PRIMARY KEY, nome text);
+
+statement ok
+INSERT INTO k VALUES (1, 'a');
+
+statement error 23505
+INSERT INTO k VALUES (1, 'duplicado');
+
+statement error 23502
+INSERT INTO k VALUES (NULL, 'sem chave');
+
+statement error 23505
+INSERT INTO k VALUES (2, 'x'), (2, 'y');
+
+query IT
+SELECT id, nome FROM k ORDER BY id
+----
+1	a
+
+statement ok
+CREATE TABLE kt (id int4, nome text, PRIMARY KEY (id));
+
+statement ok
+INSERT INTO kt VALUES (1, 'a');
+
+statement error 23505
+INSERT INTO kt VALUES (1, 'b');
+
+# skip: postgres
+statement error 0A000
+CREATE TABLE kc (a int4, b int4, PRIMARY KEY (a, b));
+
+statement ok
+CREATE TABLE d (id int4, nome text DEFAULT 'sem nome', ativo bool DEFAULT true, n int4 DEFAULT -1);
+
+statement ok
+INSERT INTO d (id) VALUES (1);
+
+statement ok
+INSERT INTO d VALUES (2, DEFAULT, false, DEFAULT);
+
+query ITTI
+SELECT id, nome, ativo, n FROM d ORDER BY id
+----
+1	sem nome	t	-1
+2	sem nome	f	-1
+
+statement error 22P02
+CREATE TABLE d2 (n int4 DEFAULT 'abc');
+
+# skip: postgres
+statement error 0A000
+CREATE TABLE d3 (t text DEFAULT upper('x'));
+
+statement ok
+CREATE TABLE i (n int4, nome text);
+
+statement ok
+INSERT INTO i VALUES (1, 'a'), (2, 'b'), (3, NULL);
+
+query T
+SELECT nome FROM i WHERE n IN (1, 3) ORDER BY n
+----
+a
+NULL
+
+query T
+SELECT nome FROM i WHERE n NOT IN (1, 3) ORDER BY n
+----
+b
+
+query I
+SELECT n FROM i WHERE n IN (2, NULL) ORDER BY n
+----
+2
+
+query I
+SELECT n FROM i WHERE n NOT IN (2, NULL) ORDER BY n
+----

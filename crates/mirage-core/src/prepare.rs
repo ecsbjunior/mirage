@@ -142,7 +142,7 @@ impl Inference {
                     self.hints.entry(*n).or_default().push(t);
                 }
             }
-            Expr::Column(_) | Expr::Literal(_) | Expr::Function(_) => {}
+            Expr::Column(_) | Expr::Literal(_) | Expr::Function(_) | Expr::Default => {}
             Expr::Not(x) => self.walk(x, table, Some(DataType::Bool)),
             Expr::And(a, b) | Expr::Or(a, b) => {
                 self.walk(a, table, Some(DataType::Bool));
@@ -174,7 +174,7 @@ fn substitute(e: &mut Expr, values: &[Value]) {
             let v = values[*n - 1].clone();
             *e = Expr::Literal(v);
         }
-        Expr::Column(_) | Expr::Literal(_) | Expr::Function(_) => {}
+        Expr::Column(_) | Expr::Literal(_) | Expr::Function(_) | Expr::Default => {}
         Expr::Not(x) | Expr::IsNull { expr: x, .. } => substitute(x, values),
         Expr::And(a, b) | Expr::Or(a, b) => {
             substitute(a, values);

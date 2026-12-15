@@ -123,7 +123,6 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
         },
         S::CreateTable(ct) => {
             if ct.query.is_some()
-                || !ct.constraints.is_empty()
                 || ct.or_replace
                 || ct.temporary
                 || ct.like.is_some()
@@ -132,11 +131,30 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             {
                 return unsupported("CREATE TABLE com constraints ou opções avançadas");
             }
-            let columns = ct
+            let mut columns = ct
                 .columns
                 .iter()
                 .map(column_def)
                 .collect::<Result<Vec<_>>>()?;
+            for constraint in &ct.constraints {
+                let ast::TableConstraint::PrimaryKey(pk) = constraint else {
+                    return unsupported("constraint de tabela (apenas PRIMARY KEY de uma coluna)");
+                };
+                let names = index_columns(&pk.columns)?;
+                let [name] = names.as_slice() else {
+                    return unsupported("PRIMARY KEY com mais de uma coluna");
+                };
+                let col = columns
+                    .iter_mut()
+                    .find(|c| &c.name == name)
+                    .ok_or_else(|| {
+                        Error::new(
+                            sqlstate::UNDEFINED_COLUMN,
+                            format!("column \"{name}\" named in key does not exist"),
+                        )
+                    })?;
+                mark_primary_key(col);
+            }
             Ok(Statement::CreateTable {
                 name: table_name(&ct.name)?,
                 columns,
@@ -170,7 +188,12 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             let rows = values
                 .rows
                 .iter()
-                .map(|row| row.content.iter().map(expr).collect::<Result<Vec<_>>>())
+                .map(|row| {
+                    row.content
+                        .iter()
+                        .map(insert_value)
+                        .collect::<Result<Vec<_>>>()
+                })
                 .collect::<Result<Vec<_>>>()?;
             Ok(Statement::Insert {
                 table: table_name(name)?,
@@ -332,6 +355,33 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             op: UnaryOperator::Not,
             expr: inner,
         } => Expr::Not(Box::new(expr(inner)?)),
+        // `x IN (a, b)` vira `x = a OR x = b`. Com NULL, vale a lógica de três valores.
+        E::In {
+            expr: target,
+            target: ast::InTarget::List(list),
+            negated,
+            ..
+        } => {
+            let target = expr(target)?;
+            let mut acc: Option<Expr> = None;
+            for item in list {
+                let eq = Expr::Compare {
+                    op: CmpOp::Eq,
+                    left: Box::new(target.clone()),
+                    right: Box::new(expr(item)?),
+                };
+                acc = Some(match acc {
+                    None => eq,
+                    Some(prev) => Expr::Or(Box::new(prev), Box::new(eq)),
+                });
+            }
+            let all = acc.ok_or_else(|| unsupported_err("IN sem valores"))?;
+            if *negated {
+                Expr::Not(Box::new(all))
+            } else {
+                all
+            }
+        }
         E::IsNull(inner) => Expr::IsNull {
             expr: Box::new(expr(inner)?),
             negated: false,
@@ -361,6 +411,18 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
         }
         _ => return unsupported("expressão não suportada"),
     })
+}
+
+/// Valor de `VALUES` de INSERT. `DEFAULT` sem aspas é a palavra reservada, não um nome.
+fn insert_value(e: &ast::Expr) -> Result<Expr> {
+    match e {
+        ast::Expr::Identifier(id)
+            if id.quote_style.is_none() && id.value.eq_ignore_ascii_case("default") =>
+        {
+            Ok(Expr::Default)
+        }
+        _ => expr(e),
+    }
 }
 
 /// Literal SQL (número, texto, booleano ou NULL) como `Value`.
@@ -404,20 +466,76 @@ fn param_index(p: &str) -> Result<usize> {
 }
 
 fn column_def(c: &ast::ColumnDef) -> Result<Column> {
-    let ty = data_type(&c.data_type)?;
-    let mut not_null = false;
+    let (ty, max_len, serial) = column_type(&c.data_type)?;
+    let mut col = Column::new(ident_name(&c.name), ty, serial);
+    col.max_len = max_len;
+    if serial {
+        col.serial_next = Some(1);
+    }
     for opt in &c.options {
         match &opt.option {
-            ColumnOption::NotNull => not_null = true,
-            ColumnOption::Null => not_null = false,
-            _ => return unsupported("constraint de coluna (apenas NOT NULL é suportado)"),
+            ColumnOption::NotNull => col.not_null = true,
+            ColumnOption::Null if !serial => col.not_null = false,
+            ColumnOption::PrimaryKey(_) => mark_primary_key(&mut col),
+            ColumnOption::Default(e) => {
+                if serial {
+                    return unsupported("DEFAULT em coluna serial");
+                }
+                col.default = Some(default_value(e)?);
+            }
+            _ => {
+                return unsupported(
+                    "constraint de coluna (NOT NULL, PRIMARY KEY e DEFAULT constante)",
+                );
+            }
         }
     }
-    Ok(Column {
-        name: ident_name(&c.name),
-        ty,
-        not_null,
-    })
+    Ok(col)
+}
+
+fn mark_primary_key(col: &mut Column) {
+    col.primary_key = true;
+    col.not_null = true;
+}
+
+/// Nomes das colunas de uma chave. Só identificadores simples.
+fn index_columns(cols: &[ast::IndexColumn]) -> Result<Vec<String>> {
+    cols.iter()
+        .map(|c| match &c.column.expr {
+            ast::Expr::Identifier(id) => Ok(ident_name(id)),
+            _ => unsupported("PRIMARY KEY sobre expressão"),
+        })
+        .collect()
+}
+
+/// `DEFAULT` só aceita constante: a expressão precisa virar literal.
+fn default_value(e: &ast::Expr) -> Result<Value> {
+    match expr(e)? {
+        Expr::Literal(v) => Ok(v),
+        _ => unsupported("DEFAULT com expressão não constante"),
+    }
+}
+
+/// Tipo do protocolo, limite de `varchar(n)` e se a coluna é `serial`.
+fn column_type(t: &ast::DataType) -> Result<(DataType, Option<usize>, bool)> {
+    use ast::DataType as T;
+    match t {
+        T::Varchar(len) | T::CharacterVarying(len) => {
+            let max = match len {
+                Some(ast::CharacterLength::IntegerLength { length, .. }) => Some(*length as usize),
+                _ => None,
+            };
+            Ok((DataType::Text, max, false))
+        }
+        T::Custom(name, mods) if mods.is_empty() => {
+            match name.to_string().to_lowercase().as_str() {
+                "serial" | "serial4" => Ok((DataType::Int4, None, true)),
+                "bigserial" | "serial8" => Ok((DataType::Int8, None, true)),
+                _ => unsupported(&format!("tipo {t}")),
+            }
+        }
+        _ => Ok((data_type(t)?, None, false)),
+    }
 }
 
 fn data_type(t: &ast::DataType) -> Result<DataType> {

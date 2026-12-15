@@ -15,21 +15,9 @@ mod params {
             Statement::CreateTable {
                 name: TableName::unqualified("t"),
                 columns: vec![
-                    Column {
-                        name: "id".into(),
-                        ty: DataType::Int4,
-                        not_null: false,
-                    },
-                    Column {
-                        name: "nome".into(),
-                        ty: DataType::Text,
-                        not_null: false,
-                    },
-                    Column {
-                        name: "ativo".into(),
-                        ty: DataType::Bool,
-                        not_null: false,
-                    },
+                    Column::new("id", DataType::Int4, false),
+                    Column::new("nome", DataType::Text, false),
+                    Column::new("ativo", DataType::Bool, false),
                 ],
                 if_not_exists: false,
             },

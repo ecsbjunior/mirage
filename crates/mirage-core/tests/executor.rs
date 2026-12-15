@@ -4,11 +4,7 @@ use mirage_core::{
 };
 
 fn col(name: &str, ty: DataType, not_null: bool) -> Column {
-    Column {
-        name: name.into(),
-        ty,
-        not_null,
-    }
+    Column::new(name, ty, not_null)
 }
 
 fn usuarios() -> Statement {

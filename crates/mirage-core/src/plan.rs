@@ -21,6 +21,8 @@ pub enum Expr {
     Literal(Value),
     /// Parâmetro `$n` (1-based). Sem valor vinculado, a avaliação gera `42P02`.
     Param(usize),
+    /// `DEFAULT` em `VALUES` de INSERT: usa o padrão da coluna. Em outro lugar gera `0A000`.
+    Default,
     /// Função de sistema sem argumentos (ex.: `version()`). A sessão a resolve antes da execução.
     Function(String),
     Not(Box<Expr>),
@@ -147,7 +149,8 @@ pub(crate) fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Exp
 pub(crate) fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     f(e);
     match e {
-        Expr::Column(_) | Expr::Literal(_) | Expr::Param(_) | Expr::Function(_) => {}
+        Expr::Column(_) | Expr::Literal(_) | Expr::Param(_) | Expr::Function(_) | Expr::Default => {
+        }
         Expr::Not(x) | Expr::IsNull { expr: x, .. } => visit_mut(x, f),
         Expr::And(a, b) | Expr::Or(a, b) => {
             visit_mut(a, f);

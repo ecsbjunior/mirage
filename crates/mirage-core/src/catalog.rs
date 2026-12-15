@@ -33,11 +33,34 @@ impl TableName {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Column {
     pub name: String,
     pub ty: DataType,
     pub not_null: bool,
+    /// Limite de caracteres de `varchar(n)`. `None` quando não há limite.
+    pub max_len: Option<usize>,
+    /// Valor de `DEFAULT`, já convertido para o tipo da coluna.
+    pub default: Option<Value>,
+    /// Próximo valor de uma coluna `serial`. `None` nas demais colunas.
+    pub serial_next: Option<i64>,
+    /// Coluna de `PRIMARY KEY`. Implica `not_null` e valores únicos.
+    pub primary_key: bool,
+}
+
+impl Column {
+    /// Coluna simples, sem limite, padrão, serial nem chave.
+    pub fn new(name: impl Into<String>, ty: DataType, not_null: bool) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            not_null,
+            max_len: None,
+            default: None,
+            serial_next: None,
+            primary_key: false,
+        }
+    }
 }
 
 /// Tabela com suas linhas. As linhas ficam na ordem de inserção.
@@ -149,6 +172,12 @@ impl Database {
         if_not_exists: bool,
         search_path: &[String],
     ) -> Result<()> {
+        let mut columns = columns;
+        for col in &mut columns {
+            if let Some(default) = col.default.take() {
+                col.default = Some(default.coerce_to(col.ty)?);
+            }
+        }
         let schema_name = match &name.schema {
             Some(s) => {
                 if !self.schemas.contains_key(s) {

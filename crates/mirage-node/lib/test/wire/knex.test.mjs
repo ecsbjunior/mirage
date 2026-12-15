@@ -46,11 +46,40 @@ test('create table, insert e select com where, order, limit e offset', async () 
   assert.deepEqual(linhas, [{ id: 2, nome: 'Bruno', ativo: false, nota: 7, visitas: '3' }]);
 });
 
-test('string() gera varchar(255), ainda sem suporte: erro 0A000 com mensagem clara', async () => {
+test('increments, string(n), whereIn e chave repetida com a erro 23505', async () => {
+  await knex.schema.createTable('contas', (t) => {
+    t.increments('id');
+    t.string('nome', 20).notNullable();
+    t.bigInteger('saldo');
+  });
+
+  await knex('contas').insert([
+    { nome: 'Ana', saldo: 10 },
+    { nome: 'Bruno', saldo: 5 },
+    { nome: 'Carla', saldo: 0 },
+  ]);
+
+  const linhas = await knex('contas').whereIn('id', [1, 3]).orderBy('id');
+  assert.deepEqual(linhas, [
+    { id: 1, nome: 'Ana', saldo: '10' },
+    { id: 3, nome: 'Carla', saldo: '0' },
+  ]);
+
   await assert.rejects(
-    knex.schema.createTable('sem_varchar', (t) => {
-      t.string('nome');
+    knex('contas').insert({ id: 1, nome: 'repetida', saldo: 0 }),
+    (err) => err.code === '23505',
+  );
+  await assert.rejects(
+    knex('contas').insert({ nome: 'x'.repeat(21), saldo: 0 }),
+    (err) => err.code === '22001',
+  );
+});
+
+test('float() gera real, ainda sem suporte: erro 0A000 com mensagem clara', async () => {
+  await assert.rejects(
+    knex.schema.createTable('sem_real', (t) => {
+      t.float('nota');
     }),
-    (err) => err.code === '0A000' && /varchar/i.test(err.message),
+    (err) => err.code === '0A000' && /real/i.test(err.message),
   );
 });
