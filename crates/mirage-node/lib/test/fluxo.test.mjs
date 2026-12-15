@@ -41,7 +41,7 @@ test('erros trazem SQLSTATE em code', () => {
     assert.equal(err.code, '42601');
     return true;
   });
-  assert.throws(() => db.query('UPDATE x SET a = 1 RETURNING a'), (err) => err.code === '0A000');
+  assert.throws(() => db.query('UPDATE x SET a = 1 FROM y'), (err) => err.code === '0A000');
 });
 
 test('int8 vai como string e bool como booleano', () => {

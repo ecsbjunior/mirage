@@ -112,11 +112,16 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       );
     });
 
-    test('insert com returning rejeita com 0A000', async () => {
-      await assert.rejects(
-        knex('usuarios').insert({ id: 11, nome: 'Ret', ativo: true }).returning('id'),
-        (err) => err.code === '0A000',
+    test('insert e update com returning devolvem as linhas afetadas', async () => {
+      assert.deepEqual(
+        await knex('usuarios').insert({ id: 11, nome: 'Ret', ativo: true }).returning('id'),
+        [{ id: 11 }],
       );
+      assert.deepEqual(
+        await knex('usuarios').where('id', 11).update({ nome: 'Ret 2' }, ['id', 'nome']),
+        [{ id: 11, nome: 'Ret 2' }],
+      );
+      await knex('usuarios').where('id', 11).del();
     });
 
     test('update e del: contagem de linhas afetadas e estado final', async () => {

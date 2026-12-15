@@ -92,7 +92,6 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | Caso | Código | Observação |
 |---|---|---|
 | `knex.transaction` / `BEGIN` | `0A000` | Transações não existem no MVP |
-| `returning(...)` | `0A000` | |
 | `stream()` do knex | `0A000` | Só `createKnex` (no protocolo, o `pg` de verdade decide) |
 | `.timeout(ms, { cancel: true })` | erro do knex | O mirage não cancela consultas em andamento |
 | `float()` / tipo `real` | `0A000` | Use `double` |
