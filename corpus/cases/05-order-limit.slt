@@ -1,0 +1,37 @@
+# ORDER BY (NULL por último em ASC, primeiro em DESC), LIMIT e OFFSET
+statement ok
+CREATE TABLE o (id int4, nome text);
+
+statement ok
+INSERT INTO o VALUES (1, 'b'), (2, NULL), (3, 'a'), (4, 'b');
+
+query I
+SELECT id FROM o ORDER BY nome, id
+----
+3
+1
+4
+2
+
+query I
+SELECT id FROM o ORDER BY nome DESC, id
+----
+2
+1
+4
+3
+
+query I
+SELECT id FROM o ORDER BY id LIMIT 2 OFFSET 1
+----
+2
+3
+
+query I
+SELECT id FROM o ORDER BY id OFFSET 3
+----
+4
+
+query I
+SELECT id FROM o ORDER BY id LIMIT 0
+----

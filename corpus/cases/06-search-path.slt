@@ -1,0 +1,52 @@
+# search_path e isolamento entre schemas
+statement ok
+CREATE SCHEMA a;
+
+statement ok
+CREATE SCHEMA b;
+
+statement ok
+SET search_path TO a;
+
+statement ok
+CREATE TABLE t (x int4);
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok
+SET search_path TO b;
+
+statement error 42P01
+SELECT x FROM t;
+
+statement ok
+CREATE TABLE t (x int4);
+
+statement ok
+INSERT INTO t VALUES (2), (3);
+
+query I
+SELECT x FROM t ORDER BY x
+----
+2
+3
+
+query I
+SELECT x FROM a.t
+----
+1
+
+query I
+SELECT x FROM b.t ORDER BY x
+----
+2
+3
+
+statement ok
+SET search_path TO a, b;
+
+query I
+SELECT x FROM t
+----
+1

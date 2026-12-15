@@ -1,0 +1,27 @@
+# Identificadores sem aspas são minúsculos; com aspas são preservados
+statement ok
+CREATE TABLE Pessoas (Id int4);
+
+statement ok
+INSERT INTO PESSOAS VALUES (5);
+
+query I
+SELECT ID FROM pessoas
+----
+5
+
+statement ok
+CREATE TABLE "Pessoas" (id int4);
+
+statement ok
+INSERT INTO "Pessoas" VALUES (7);
+
+query I
+SELECT id FROM "Pessoas"
+----
+7
+
+query I
+SELECT id FROM pessoas
+----
+5

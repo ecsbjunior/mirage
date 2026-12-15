@@ -1,0 +1,24 @@
+# CREATE / DROP SCHEMA
+statement ok
+CREATE SCHEMA s_a;
+
+statement error 42P06
+CREATE SCHEMA s_a;
+
+statement ok
+CREATE SCHEMA IF NOT EXISTS s_a;
+
+statement ok
+CREATE TABLE s_a.t (id int4);
+
+statement error 2BP01
+DROP SCHEMA s_a;
+
+statement ok
+DROP SCHEMA s_a CASCADE;
+
+statement error 3F000
+DROP SCHEMA s_a;
+
+statement ok
+DROP SCHEMA IF EXISTS s_a;

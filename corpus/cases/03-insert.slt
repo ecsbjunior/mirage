@@ -1,0 +1,43 @@
+# INSERT: lista de colunas, NULL, NOT NULL, tipos e atomicidade
+statement ok
+CREATE TABLE u (id int4 NOT NULL, nome text, ativo bool);
+
+statement ok
+INSERT INTO u VALUES (1, 'Ana', true), (2, NULL, false);
+
+statement ok
+INSERT INTO u (id) VALUES (3);
+
+statement error 23502
+INSERT INTO u (nome) VALUES ('sem id');
+
+statement error 22003
+INSERT INTO u VALUES (9999999999, 'x', true);
+
+statement error 22P02
+INSERT INTO u VALUES ('abc', 'x', true);
+
+statement error 42601
+INSERT INTO u VALUES (4, 'x');
+
+statement error 42703
+INSERT INTO u (coluna_nova) VALUES (4);
+
+statement error 23502
+INSERT INTO u VALUES (7, 'ok', true), (NULL, 'ruim', true);
+
+query I
+SELECT id FROM u WHERE id = 7
+----
+
+statement ok
+INSERT INTO u VALUES (5, 'a', true), (6, 'b', NULL);
+
+query ITT
+SELECT id, nome, ativo FROM u ORDER BY id
+----
+1	Ana	t
+2	NULL	f
+3	NULL	NULL
+5	a	t
+6	b	NULL

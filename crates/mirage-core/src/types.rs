@@ -88,6 +88,9 @@ impl Value {
                 .map(Value::Bool)
                 .ok_or_else(|| invalid_text(&s, DataType::Bool)),
 
+            // Conversão de entrada/saída para texto: é uma atribuição implícita no Postgres.
+            (v, DataType::Text) => Ok(Value::Text(io_text(&v))),
+
             (v, ty) => Err(mismatch(v.data_type(), ty)),
         }
     }
@@ -128,6 +131,19 @@ impl Value {
                 ));
             }
         })
+    }
+}
+
+/// Texto de conversão de tipo para `text` (ex.: `true::text` vira `'true'`).
+/// Diferente de `to_text`, que é o formato do protocolo (`t`/`f`).
+fn io_text(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::Int4(n) => n.to_string(),
+        Value::Int8(n) => n.to_string(),
+        Value::Float8(n) => n.to_string(),
+        Value::Text(s) => s.clone(),
+        Value::Bool(b) => b.to_string(),
     }
 }
 
@@ -217,9 +233,19 @@ mod tests {
     }
 
     #[test]
-    fn bool_para_texto_gera_42804() {
-        let err = Value::Bool(true).coerce_to(DataType::Text).unwrap_err();
-        assert_eq!(err.code(), "42804");
+    fn bool_para_texto_usa_io_do_postgres() {
+        assert_eq!(
+            Value::Bool(true).coerce_to(DataType::Text).unwrap(),
+            Value::Text("true".into())
+        );
+    }
+
+    #[test]
+    fn inteiro_para_texto_e_atribuicao_implicita() {
+        assert_eq!(
+            Value::Int4(7).coerce_to(DataType::Text).unwrap(),
+            Value::Text("7".into())
+        );
     }
 
     #[test]

@@ -1,0 +1,30 @@
+# Lógica de três valores no WHERE
+statement ok
+CREATE TABLE n (v int4, s text);
+
+statement ok
+INSERT INTO n VALUES (1, 'a'), (NULL, NULL), (3, 'c');
+
+query I
+SELECT v FROM n WHERE s = NULL
+----
+
+query I
+SELECT v FROM n WHERE v IS NULL
+----
+NULL
+
+query I
+SELECT v FROM n WHERE v > 1 OR s IS NULL ORDER BY v
+----
+3
+NULL
+
+query I
+SELECT v FROM n WHERE NOT (v = 1)
+----
+3
+
+query I
+SELECT v FROM n WHERE v = 1 AND s IS NULL
+----

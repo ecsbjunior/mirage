@@ -1,0 +1,19 @@
+# Tipos do MVP e formatação de saída
+statement ok
+CREATE TABLE ty (i int4, big int8, f float8, s text, b bool);
+
+statement ok
+INSERT INTO ty VALUES (1, 9007199254740993, 1.5, 'x', false);
+
+query ITTTT
+SELECT i, big, f, s, b FROM ty
+----
+1	9007199254740993	1.5	x	f
+
+statement ok
+INSERT INTO ty (s) VALUES (7);
+
+query T
+SELECT s FROM ty WHERE s = '7'
+----
+7
