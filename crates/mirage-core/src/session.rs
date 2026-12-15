@@ -17,6 +17,8 @@ pub struct Session {
     gucs: BTreeMap<&'static str, String>,
     /// Transação aberta: cópia privada do banco, tirada no `BEGIN`.
     tx: Option<Transaction>,
+    /// Instante do comando em execução (`now()` e `DEFAULT now()`), em microssegundos.
+    instante: i64,
 }
 
 /// Transação aberta de uma sessão. Os comandos rodam sobre `db`, a cópia do `BEGIN`.
@@ -55,7 +57,17 @@ impl Session {
                 .map(|(k, v)| (*k, (*v).to_owned()))
                 .collect(),
             tx: None,
+            instante: 0,
         }
+    }
+
+    /// Instante do comando em execução: `now()` devolve sempre este valor dentro dele.
+    pub fn instante(&self) -> i64 {
+        self.instante
+    }
+
+    pub(crate) fn set_instante(&mut self, instante: i64) {
+        self.instante = instante;
     }
 
     /// Há transação aberta nesta sessão.

@@ -1,6 +1,6 @@
 //! Parsing de SQL (dialeto PostgreSQL) e tradução para o plano do `mirage-core`.
 
-use mirage_core::catalog::{Column, TableName};
+use mirage_core::catalog::{Column, ColumnDefault, TableName};
 use mirage_core::error::sqlstate;
 use mirage_core::plan::{
     AggFunc, AlterOp, Expr, OrderBy, Select, SelectItem, Statement, UniqueSpec,
@@ -814,9 +814,14 @@ fn unique_spec(u: &ast::UniqueConstraint) -> Result<UniqueSpec> {
 }
 
 /// `DEFAULT` só aceita constante: a expressão precisa virar literal.
-fn default_value(e: &ast::Expr) -> Result<Value> {
+fn default_value(e: &ast::Expr) -> Result<ColumnDefault> {
+    if let ast::Expr::Function(f) = e
+        && (is_named(f, "now") || is_named(f, "current_timestamp"))
+    {
+        return Ok(ColumnDefault::Agora);
+    }
     match expr(e)? {
-        Expr::Literal(v) => Ok(v),
+        Expr::Literal(v) => Ok(ColumnDefault::Valor(v)),
         _ => unsupported("DEFAULT com expressão não constante"),
     }
 }
@@ -836,6 +841,7 @@ fn column_type(t: &ast::DataType) -> Result<(DataType, Option<usize>, bool)> {
             match name.to_string().to_lowercase().as_str() {
                 "serial" | "serial4" => Ok((DataType::Int4, None, true)),
                 "bigserial" | "serial8" => Ok((DataType::Int8, None, true)),
+                "timestamptz" => Ok((DataType::TimestampTz, None, false)),
                 _ => unsupported(&format!("tipo {t}")),
             }
         }
@@ -851,6 +857,15 @@ fn data_type(t: &ast::DataType) -> Result<DataType> {
         T::Float8 | T::DoublePrecision => DataType::Float8,
         T::Text => DataType::Text,
         T::Bool | T::Boolean => DataType::Bool,
+        T::Timestamp(precisao, fuso) => {
+            if precisao.is_some() {
+                return unsupported("timestamp(p): precisão informada");
+            }
+            match fuso {
+                ast::TimezoneInfo::None | ast::TimezoneInfo::WithoutTimeZone => DataType::Timestamp,
+                ast::TimezoneInfo::Tz | ast::TimezoneInfo::WithTimeZone => DataType::TimestampTz,
+            }
+        }
         _ => return unsupported(&format!("tipo {t}")),
     })
 }

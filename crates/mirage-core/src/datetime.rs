@@ -1,0 +1,230 @@
+//! Data e hora para `timestamp` e `timestamptz`. O valor é `i64` em microssegundos desde
+//! 1970-01-01 00:00:00 UTC. Não há fuso além de UTC: a sessão é sempre UTC.
+
+/// Instante atual, em microssegundos desde 1970-01-01 UTC.
+pub fn agora() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
+}
+
+/// Microssegundos por dia.
+const DIA_US: i64 = 86_400_000_000;
+
+/// Microssegundos entre 1970-01-01 e 2000-01-01, a época do formato binário do Postgres.
+pub const EPOCA_POSTGRES_US: i64 = 946_684_800_000_000;
+
+/// Dias desde 1970-01-01 para uma data civil (algoritmo de Howard Hinnant).
+pub fn dias_de_data(ano: i64, mes: i64, dia: i64) -> i64 {
+    let y = if mes <= 2 { ano - 1 } else { ano };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (mes + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + dia - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Data civil (ano, mês, dia) para dias desde 1970-01-01.
+pub fn data_de_dias(dias: i64) -> (i64, i64, i64) {
+    let z = dias + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let dia = doy - (153 * mp + 2) / 5 + 1;
+    let mes = if mp < 10 { mp + 3 } else { mp - 9 };
+    let ano = yoe + era * 400 + i64::from(mes <= 2);
+    (ano, mes, dia)
+}
+
+fn dias_no_mes(ano: i64, mes: i64) -> i64 {
+    match mes {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            let bissexto = (ano % 4 == 0 && ano % 100 != 0) || ano % 400 == 0;
+            if bissexto { 29 } else { 28 }
+        }
+    }
+}
+
+/// Por que um texto de data não foi aceito. No Postgres, formato errado dá `22007` e valor
+/// fora do intervalo (dia 30 de fevereiro, hora 25) dá `22008`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErroData {
+    Formato,
+    Intervalo,
+}
+
+/// Lê um texto de data e hora. Aceita `YYYY-MM-DD`, `YYYY-MM-DD HH:MM[:SS[.frac]]` com
+/// espaço ou `T`, e um deslocamento final `Z`, `+HH`, `+HH:MM` ou `-HH:MM`. Devolve os
+/// microssegundos **locais** (sem o deslocamento) e o deslocamento em segundos, se houver.
+pub fn ler(texto: &str) -> Result<(i64, Option<i64>), ErroData> {
+    use ErroData::{Formato, Intervalo};
+    let s = texto.trim();
+    let (data, resto) = match s.find([' ', 'T', 't']) {
+        Some(i) => (&s[..i], Some(s[i + 1..].trim_start())),
+        None => (s, None),
+    };
+    let mut partes = data.split('-');
+    let (Some(a), Some(m), Some(d), None) =
+        (partes.next(), partes.next(), partes.next(), partes.next())
+    else {
+        return Err(Formato);
+    };
+    let ano: i64 = a.parse().map_err(|_| Formato)?;
+    let mes: i64 = m.parse().map_err(|_| Formato)?;
+    let dia: i64 = d.parse().map_err(|_| Formato)?;
+    if !(1..=12).contains(&mes) || dia < 1 || dia > dias_no_mes(ano, mes) {
+        return Err(Intervalo);
+    }
+    let mut local = dias_de_data(ano, mes, dia) * DIA_US;
+    let Some(resto) = resto.filter(|r| !r.is_empty()) else {
+        return Ok((local, None));
+    };
+
+    // Hora, com o deslocamento no fim (se houver).
+    let (hora, deslocamento) = match resto.find(['+', '-', 'Z', 'z']) {
+        Some(i) => (&resto[..i], Some(&resto[i..])),
+        None => (resto, None),
+    };
+    let mut partes = hora.trim_end().split(':');
+    let h: i64 = partes.next().ok_or(Formato)?.parse().map_err(|_| Formato)?;
+    let mi: i64 = partes.next().ok_or(Formato)?.parse().map_err(|_| Formato)?;
+    let (sec, frac_us) = match partes.next() {
+        None => (0, 0),
+        Some(sf) => {
+            let (s_txt, frac) = match sf.split_once('.') {
+                Some((a, b)) => (a, Some(b)),
+                None => (sf, None),
+            };
+            let sec: i64 = s_txt.parse().map_err(|_| Formato)?;
+            let frac_us = match frac {
+                None => 0,
+                Some(f) => {
+                    if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(Formato);
+                    }
+                    // Até seis dígitos; além disso são descartados (o Postgres arredonda).
+                    let seis: String = f.chars().take(6).collect();
+                    format!("{seis:0<6}").parse::<i64>().map_err(|_| Formato)?
+                }
+            };
+            (sec, frac_us)
+        }
+    };
+    if partes.next().is_some() {
+        return Err(Formato);
+    }
+    if !(0..=23).contains(&h) || !(0..=59).contains(&mi) || !(0..=59).contains(&sec) {
+        return Err(Intervalo);
+    }
+    local += (h * 3600 + mi * 60 + sec) * 1_000_000 + frac_us;
+
+    let offset = match deslocamento {
+        None => None,
+        Some(d) if d.eq_ignore_ascii_case("z") => Some(0),
+        Some(d) => {
+            let sinal = if d.starts_with('-') { -1 } else { 1 };
+            let corpo = &d[1..];
+            let (hh, mm) = match corpo.split_once(':') {
+                Some((a, b)) => (a, b),
+                None => (corpo, "0"),
+            };
+            let hh: i64 = hh.parse().map_err(|_| Formato)?;
+            let mm: i64 = mm.parse().map_err(|_| Formato)?;
+            if !(0..=15).contains(&hh) || !(0..=59).contains(&mm) {
+                return Err(Intervalo);
+            }
+            Some(sinal * (hh * 3600 + mm * 60))
+        }
+    };
+    Ok((local, offset))
+}
+
+/// Texto do Postgres para um timestamp: `2026-12-15 10:00:00`, com fração só quando há
+/// (sem zeros à direita). `com_fuso` acrescenta `+00`, como em `timestamptz`.
+pub fn formatar(us: i64, com_fuso: bool) -> String {
+    let dias = us.div_euclid(DIA_US);
+    let resto = us.rem_euclid(DIA_US);
+    let (ano, mes, dia) = data_de_dias(dias);
+    let segundos = resto / 1_000_000;
+    let fracao = resto % 1_000_000;
+    let (h, mi, s) = (segundos / 3600, (segundos / 60) % 60, segundos % 60);
+    let mut texto = format!("{ano:04}-{mes:02}-{dia:02} {h:02}:{mi:02}:{s:02}");
+    if fracao != 0 {
+        let frac = format!("{fracao:06}");
+        texto.push('.');
+        texto.push_str(frac.trim_end_matches('0'));
+    }
+    if com_fuso {
+        texto.push_str("+00");
+    }
+    texto
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dias_de_data_conhecidos() {
+        assert_eq!(dias_de_data(1970, 1, 1), 0);
+        assert_eq!(dias_de_data(2000, 1, 1), 10_957);
+        assert_eq!(dias_de_data(2024, 2, 29), 19_782);
+    }
+
+    #[test]
+    fn data_de_dias_inverte_dias_de_data() {
+        for dias in [-800_000, -1, 0, 1, 10_957, 19_782, 800_000] {
+            let (a, m, d) = data_de_dias(dias);
+            assert_eq!(dias_de_data(a, m, d), dias);
+        }
+    }
+
+    #[test]
+    fn le_data_so_como_meia_noite() {
+        assert_eq!(
+            ler("2026-12-15"),
+            Ok((dias_de_data(2026, 12, 15) * DIA_US, None))
+        );
+    }
+
+    #[test]
+    fn le_hora_com_fracao_e_formata_de_volta() {
+        let (us, off) = ler("2026-12-15 10:00:00.5").unwrap();
+        assert_eq!(off, None);
+        assert_eq!(formatar(us, false), "2026-12-15 10:00:00.5");
+        assert_eq!(
+            formatar(ler("2026-12-15T10:00:00").unwrap().0, true),
+            "2026-12-15 10:00:00+00"
+        );
+    }
+
+    #[test]
+    fn deslocamento_converte_para_utc_no_timestamp_com_fuso() {
+        let (local, off) = ler("2026-12-15T07:00:00.000-03:00").unwrap();
+        assert_eq!(off, Some(-3 * 3600));
+        // 07:00 em -03:00 é 10:00 em UTC.
+        assert_eq!(
+            formatar(local - off.unwrap() * 1_000_000, true),
+            "2026-12-15 10:00:00+00"
+        );
+    }
+
+    #[test]
+    fn rejeita_datas_invalidas() {
+        assert_eq!(ler("2026-02-30"), Err(ErroData::Intervalo));
+        assert_eq!(ler("2026-13-01"), Err(ErroData::Intervalo));
+        assert_eq!(ler("abc"), Err(ErroData::Formato));
+        assert_eq!(ler("2026-12-15 25:00:00"), Err(ErroData::Intervalo));
+    }
+
+    #[test]
+    fn fracao_mais_longa_que_seis_digitos_e_truncada() {
+        let (us, _) = ler("2026-01-01 00:00:00.1234567").unwrap();
+        assert_eq!(formatar(us, false), "2026-01-01 00:00:00.123456");
+    }
+}

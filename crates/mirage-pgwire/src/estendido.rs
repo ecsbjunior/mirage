@@ -151,6 +151,8 @@ fn sample_values(types: &[DataType]) -> Vec<Value> {
             DataType::Float8 => Value::Float8(0.0),
             DataType::Text => Value::Text(String::new()),
             DataType::Bool => Value::Bool(false),
+            DataType::Timestamp => Value::Timestamp(0),
+            DataType::TimestampTz => Value::TimestampTz(0),
         })
         .collect()
 }
@@ -175,6 +177,28 @@ fn decode_param(portal: &Portal<Stmt>, idx: usize, ty: DataType) -> PgWireResult
         DataType::Bool => portal
             .parameter::<bool>(idx, &pg)
             .map(|v| v.map_or(Value::Null, Value::Bool)),
+        // Binário: microssegundos desde 2000-01-01. Texto: o mesmo que a coluna aceitaria.
+        DataType::Timestamp | DataType::TimestampTz => {
+            if portal.parameter_format.is_binary(idx) {
+                portal.parameter::<i64>(idx, &pg).map(|v| {
+                    v.map_or(Value::Null, |us| {
+                        let us = us + mirage_core::datetime::EPOCA_POSTGRES_US;
+                        if ty == DataType::TimestampTz {
+                            Value::TimestampTz(us)
+                        } else {
+                            Value::Timestamp(us)
+                        }
+                    })
+                })
+            } else {
+                match portal.parameter::<String>(idx, &pg)? {
+                    None => Ok(Value::Null),
+                    Some(s) => {
+                        return Value::from_text(ty, &s).map_err(|e| user_error(&e));
+                    }
+                }
+            }
+        }
     };
     // Como no Postgres: texto inválido é 22P02; binário com tamanho ou formato errado é 22P03.
     let code = if portal.parameter_format.is_binary(idx) {

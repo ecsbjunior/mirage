@@ -42,8 +42,8 @@ pub struct Column {
     pub not_null: bool,
     /// Limite de caracteres de `varchar(n)`. `None` quando não há limite.
     pub max_len: Option<usize>,
-    /// Valor de `DEFAULT`, já convertido para o tipo da coluna.
-    pub default: Option<Value>,
+    /// Valor de `DEFAULT`: uma constante, ou o instante do comando (`now()`).
+    pub default: Option<ColumnDefault>,
     /// Próximo valor de uma coluna `serial`. `None` nas demais colunas.
     pub serial_next: Option<i64>,
     /// Coluna de `PRIMARY KEY`. Implica `not_null` e valores únicos.
@@ -62,6 +62,30 @@ impl Column {
             serial_next: None,
             primary_key: false,
         }
+    }
+}
+
+/// `DEFAULT` de uma coluna.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ColumnDefault {
+    /// Constante, já convertida para o tipo da coluna.
+    Valor(Value),
+    /// `now()` ou `CURRENT_TIMESTAMP`: o instante do comando.
+    Agora,
+}
+
+/// Valor de `DEFAULT now()` numa coluna do tipo `ty`. Só colunas de data aceitam.
+pub(crate) fn agora_para(ty: DataType, instante: i64) -> Result<Value> {
+    match ty {
+        DataType::Timestamp => Ok(Value::Timestamp(instante)),
+        DataType::TimestampTz => Ok(Value::TimestampTz(instante)),
+        outro => Err(Error::new(
+            sqlstate::DATATYPE_MISMATCH,
+            format!(
+                "column is of type {} but default expression is of type timestamp with time zone",
+                outro.name()
+            ),
+        )),
     }
 }
 
@@ -345,6 +369,7 @@ impl Database {
         name: &TableName,
         search_path: &[String],
         ops: Vec<AlterOp>,
+        instante: i64,
     ) -> Result<()> {
         let (schema, table) = self.locate(name, search_path)?;
         let mut ocupados = nomes_do_schema(&self.schemas[&schema]);
@@ -355,9 +380,12 @@ impl Database {
                     adicionar_uniques(&mut tabela, &mut ocupados, std::slice::from_ref(&spec))?;
                 }
                 AlterOp::AddColumn {
-                    column,
+                    mut column,
                     if_not_exists,
                 } => {
+                    if let Some(ColumnDefault::Valor(v)) = column.default.take() {
+                        column.default = Some(ColumnDefault::Valor(v.coerce_to(column.ty)?));
+                    }
                     if tabela.column_index(&column.name).is_some() {
                         if if_not_exists {
                             continue;
@@ -387,7 +415,11 @@ impl Database {
                             )
                         });
                     }
-                    let preenchimento = column.default.clone().unwrap_or(Value::Null);
+                    let preenchimento = match &column.default {
+                        None => Value::Null,
+                        Some(ColumnDefault::Valor(v)) => v.clone(),
+                        Some(ColumnDefault::Agora) => agora_para(column.ty, instante)?,
+                    };
                     if column.not_null && preenchimento.is_null() && !tabela.rows().is_empty() {
                         return Err(Error::new(
                             sqlstate::NOT_NULL_VIOLATION,
@@ -440,7 +472,13 @@ impl Database {
         let mut columns = columns;
         for col in &mut columns {
             if let Some(default) = col.default.take() {
-                col.default = Some(default.coerce_to(col.ty)?);
+                col.default = Some(match default {
+                    ColumnDefault::Valor(v) => ColumnDefault::Valor(v.coerce_to(col.ty)?),
+                    ColumnDefault::Agora => {
+                        agora_para(col.ty, 0)?;
+                        ColumnDefault::Agora
+                    }
+                });
             }
         }
         let schema_name = match &name.schema {

@@ -3,6 +3,7 @@
 //! Não depende de SQL textual, de protocolo de rede nem de Node.
 
 pub mod catalog;
+pub mod datetime;
 pub mod error;
 pub mod exec;
 pub mod index;

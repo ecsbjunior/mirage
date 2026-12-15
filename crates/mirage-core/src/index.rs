@@ -38,6 +38,8 @@ impl IndexKey {
             Value::Int8(n) => Some(IndexKey::Int(*n)),
             Value::Text(s) => Some(IndexKey::Text(s.clone())),
             Value::Bool(b) => Some(IndexKey::Bool(*b)),
+            // Datas são guardadas como o inteiro de microssegundos.
+            Value::Timestamp(us) | Value::TimestampTz(us) => Some(IndexKey::Int(*us)),
             Value::Float8(f) => {
                 let canonico = if *f == 0.0 {
                     0.0
@@ -67,6 +69,10 @@ impl IndexKey {
             (Value::Int8(n), DataType::Int4 | DataType::Int8) => Probe::Key(IndexKey::Int(*n)),
             (Value::Text(s), DataType::Text) => Probe::Key(IndexKey::Text(s.clone())),
             (Value::Bool(b), DataType::Bool) => Probe::Key(IndexKey::Bool(*b)),
+            (
+                Value::Timestamp(us) | Value::TimestampTz(us),
+                DataType::Timestamp | DataType::TimestampTz,
+            ) => Probe::Key(IndexKey::Int(*us)),
             _ => Probe::Varrer,
         }
     }

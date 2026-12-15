@@ -18,6 +18,8 @@ pub fn pg_type(ty: DataType) -> (Type, i16) {
         DataType::Float8 => (Type::FLOAT8, 8),
         DataType::Text => (Type::TEXT, -1),
         DataType::Bool => (Type::BOOL, 1),
+        DataType::Timestamp => (Type::TIMESTAMP, 8),
+        DataType::TimestampTz => (Type::TIMESTAMPTZ, 8),
     }
 }
 
@@ -29,6 +31,8 @@ pub fn data_type_of(oid: &Type) -> Option<DataType> {
         DataType::Float8,
         DataType::Text,
         DataType::Bool,
+        DataType::Timestamp,
+        DataType::TimestampTz,
     ]
     .into_iter()
     .find(|ty| pg_type(*ty).0 == *oid)
@@ -77,6 +81,13 @@ fn encode_binary(
             encoder.encode_field_with_type_and_format(&Some(v.clone()), ty, bin, opts)
         }
         Value::Bool(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
+        // Binário do Postgres: microssegundos desde 2000-01-01.
+        Value::Timestamp(us) | Value::TimestampTz(us) => encoder.encode_field_with_type_and_format(
+            &Some(*us - mirage_core::datetime::EPOCA_POSTGRES_US),
+            ty,
+            bin,
+            opts,
+        ),
     }
 }
 

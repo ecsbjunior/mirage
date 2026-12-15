@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
-use crate::catalog::{Column, Database, Table, TableName};
+use crate::catalog::{Column, ColumnDefault, Database, Table, TableName, agora_para};
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, Probe};
 use crate::plan::{
@@ -15,6 +15,7 @@ use crate::types::{DataType, Value};
 /// Executa um comando na sessão. Fora de transação, escreve direto no banco compartilhado.
 /// Dentro de uma transação (`BEGIN` ... `COMMIT`), roda sobre a cópia da transação.
 pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
+    session.set_instante(crate::datetime::agora());
     match stmt {
         Statement::Begin => return Ok(begin(db, session)),
         Statement::Commit => return commit(db, session),
@@ -135,7 +136,7 @@ fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<Quer
             Ok(command("DROP SCHEMA"))
         }
         Statement::AlterTable { table, ops } => {
-            db.alter_table(&table, session.search_path(), ops)?;
+            db.alter_table(&table, session.search_path(), ops, session.instante())?;
             Ok(command("ALTER TABLE"))
         }
         Statement::DropTable { names, if_exists } => {
@@ -239,10 +240,12 @@ fn resolve_functions(mut stmt: Statement, db: &Database, session: &Session) -> R
             }
         });
     });
-    match failure {
-        Some(e) => Err(e),
-        None => Ok(stmt),
+    if let Some(e) = failure {
+        return Err(e);
     }
+    // Depois das funções: `now()` já virou literal de data quando a comparação é checada.
+    coerce_text_literals(&mut stmt, db, session)?;
+    Ok(stmt)
 }
 
 /// Valor das funções de sistema suportadas. Qualquer outra gera `42883`.
@@ -257,6 +260,7 @@ fn session_function(name: &str, db: &Database, session: &Session) -> Result<Valu
             .find(|s| db.schema(s).is_some())
             .map_or(Value::Null, |s| Value::Text(s.clone()))),
         "current_database" => Ok(Value::Text(session.database().to_owned())),
+        "now" | "current_timestamp" => Ok(Value::TimestampTz(session.instante())),
         other => Err(undefined_function(other)),
     }
 }
@@ -365,7 +369,7 @@ fn insert(
         vec![HashSet::new(); table.indexes().iter().filter(|i| i.unique).count()];
     let mut failure = None;
     for values in rows {
-        match build_row(table, &targets, values, &mut serials) {
+        match build_row(table, &targets, values, &mut serials, session.instante()) {
             Ok(row) => match check_primary_key(table, &pendentes, &row) {
                 Ok(key) => match check_unique_indexes(table, &pendentes_unicos, &row) {
                     Ok(chaves) => {
@@ -448,7 +452,14 @@ fn update(
     // como no INSERT, então ele é gravado de volta nos dois casos.
     let posicoes = matching_positions(table, filter)?;
     let mut serials: Vec<Option<i64>> = table.columns.iter().map(|c| c.serial_next).collect();
-    let novas = plan_updates(table, &alvos, assignments, &posicoes, &mut serials);
+    let novas = plan_updates(
+        table,
+        &alvos,
+        assignments,
+        &posicoes,
+        &mut serials,
+        session.instante(),
+    );
     let target = db.table_mut(table_name, path)?;
     for (col, next) in target.columns.iter_mut().zip(serials) {
         col.serial_next = next;
@@ -477,6 +488,7 @@ fn plan_updates(
     assignments: &[(String, Expr)],
     posicoes: &[usize],
     serials: &mut [Option<i64>],
+    instante: i64,
 ) -> Result<Vec<(usize, Vec<Value>)>> {
     let cols = table.columns.as_slice();
     let mut novas = Vec::with_capacity(posicoes.len());
@@ -486,7 +498,7 @@ fn plan_updates(
         for (alvo, (_, e)) in alvos.iter().zip(assignments) {
             let col = &table.columns[*alvo];
             let v = match e {
-                Expr::Default => column_default(col, &mut serials[*alvo])?,
+                Expr::Default => column_default(col, &mut serials[*alvo], instante)?,
                 outra => eval(outra, antiga, cols)?,
             };
             nova[*alvo] = assign_value(col, &table.name, v)?;
@@ -740,6 +752,7 @@ fn build_row(
     targets: &[usize],
     values: Vec<Option<Value>>,
     serials: &mut [Option<i64>],
+    instante: i64,
 ) -> Result<Vec<Value>> {
     let mut given: Vec<Option<Value>> = vec![None; table.columns.len()];
     for (target, value) in targets.iter().zip(values) {
@@ -749,7 +762,7 @@ fn build_row(
     for (i, (col, value)) in table.columns.iter().zip(given).enumerate() {
         let value = match value {
             Some(v) => v,
-            None => column_default(col, &mut serials[i])?,
+            None => column_default(col, &mut serials[i], instante)?,
         };
         row.push(assign_value(col, &table.name, value)?);
     }
@@ -757,7 +770,7 @@ fn build_row(
 }
 
 /// Valor de uma coluna sem valor explícito: o próximo `serial`, o padrão, ou NULL.
-fn column_default(col: &Column, serial: &mut Option<i64>) -> Result<Value> {
+fn column_default(col: &Column, serial: &mut Option<i64>, instante: i64) -> Result<Value> {
     match serial {
         // Como antes: o contador avança mesmo se a coerção falhar.
         Some(next) => {
@@ -765,7 +778,11 @@ fn column_default(col: &Column, serial: &mut Option<i64>) -> Result<Value> {
             *next += 1;
             Value::Int8(v).coerce_to(col.ty)
         }
-        None => Ok(col.default.clone().unwrap_or(Value::Null)),
+        None => match &col.default {
+            None => Ok(Value::Null),
+            Some(ColumnDefault::Valor(v)) => Ok(v.clone()),
+            Some(ColumnDefault::Agora) => agora_para(col.ty, instante),
+        },
     }
 }
 
@@ -1367,7 +1384,67 @@ fn is_numeric(ty: DataType) -> bool {
 
 /// Dois tipos se comparam se são ambos numéricos ou se são iguais.
 fn comparable(a: DataType, b: DataType) -> bool {
-    (is_numeric(a) && is_numeric(b)) || a == b
+    (is_numeric(a) && is_numeric(b)) || (is_time(a) && is_time(b)) || a == b
+}
+
+fn is_time(ty: DataType) -> bool {
+    matches!(ty, DataType::Timestamp | DataType::TimestampTz)
+}
+
+/// Texto sem tipo numa comparação vira um valor do tipo do outro lado, como no Postgres
+/// (`where data >= '2026-01-01'`, `where id = '1'`, `now() > '2000-01-01'`). Texto que não
+/// converte dá o erro do tipo, como lá.
+fn coerce_text_literals(stmt: &mut Statement, db: &Database, session: &Session) -> Result<()> {
+    let nome = match &*stmt {
+        Statement::Select(s) => s.from.clone(),
+        Statement::Update { table, .. } | Statement::Delete { table, .. } => Some(table.clone()),
+        Statement::Returning { stmt: inner, .. } => match &**inner {
+            Statement::Update { table, .. } | Statement::Delete { table, .. } => {
+                Some(table.clone())
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let table = nome.and_then(|n| db.table(&n, session.search_path()).ok());
+    let mut failure = None;
+    for_each_expr_mut(stmt, &mut |top| {
+        visit_mut(top, &mut |node| {
+            let Expr::Compare { left, right, .. } = node else {
+                return;
+            };
+            ajustar_literal(left, right, table, &mut failure);
+            ajustar_literal(right, left, table, &mut failure);
+        });
+    });
+    failure.map_or(Ok(()), Err)
+}
+
+/// Se `lit` é texto e `outro` tem tipo conhecido (coluna ou literal) que não é texto,
+/// converte `lit` para esse tipo.
+fn ajustar_literal(
+    lit: &mut Expr,
+    outro: &Expr,
+    table: Option<&Table>,
+    failure: &mut Option<Error>,
+) {
+    let Expr::Literal(Value::Text(texto)) = lit else {
+        return;
+    };
+    let ty = match outro {
+        Expr::Column(coluna) => table.and_then(|t| t.column_index(coluna).map(|i| t.columns[i].ty)),
+        Expr::Literal(v) => v.data_type(),
+        _ => None,
+    };
+    let Some(ty) = ty.filter(|t| *t != DataType::Text) else {
+        return;
+    };
+    match Value::from_text(ty, texto.as_str()) {
+        Ok(v) => *lit = Expr::Literal(v),
+        Err(e) => {
+            failure.get_or_insert(e);
+        }
+    }
 }
 
 fn projection(select: &Select, table: Option<&Table>) -> Result<(Vec<ColumnMeta>, Vec<Expr>)> {

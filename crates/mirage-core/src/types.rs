@@ -10,6 +10,10 @@ pub enum DataType {
     Float8,
     Text,
     Bool,
+    /// `timestamp without time zone`.
+    Timestamp,
+    /// `timestamp with time zone`. Guardado em UTC; a sessão é sempre UTC.
+    TimestampTz,
 }
 
 impl DataType {
@@ -21,6 +25,8 @@ impl DataType {
             DataType::Float8 => "double precision",
             DataType::Text => "text",
             DataType::Bool => "boolean",
+            DataType::Timestamp => "timestamp without time zone",
+            DataType::TimestampTz => "timestamp with time zone",
         }
     }
 }
@@ -34,6 +40,10 @@ pub enum Value {
     Float8(f64),
     Text(String),
     Bool(bool),
+    /// Microssegundos desde 1970-01-01 UTC, como `timestamp`.
+    Timestamp(i64),
+    /// Microssegundos desde 1970-01-01 UTC, como `timestamptz`.
+    TimestampTz(i64),
 }
 
 impl Value {
@@ -45,6 +55,8 @@ impl Value {
             Value::Float8(_) => Some(DataType::Float8),
             Value::Text(_) => Some(DataType::Text),
             Value::Bool(_) => Some(DataType::Bool),
+            Value::Timestamp(_) => Some(DataType::Timestamp),
+            Value::TimestampTz(_) => Some(DataType::TimestampTz),
         }
     }
 
@@ -72,6 +84,38 @@ impl Value {
 
             (v @ Value::Text(_), DataType::Text) => Ok(v),
             (v @ Value::Bool(_), DataType::Bool) => Ok(v),
+
+            // Sessão em UTC: os microssegundos são os mesmos nos dois tipos.
+            (Value::Timestamp(us) | Value::TimestampTz(us), DataType::Timestamp) => {
+                Ok(Value::Timestamp(us))
+            }
+            (Value::Timestamp(us) | Value::TimestampTz(us), DataType::TimestampTz) => {
+                Ok(Value::TimestampTz(us))
+            }
+            (Value::Text(s), DataType::Timestamp | DataType::TimestampTz) => {
+                let com_fuso = ty == DataType::TimestampTz;
+                let (local, deslocamento) =
+                    crate::datetime::ler(&s).map_err(|erro| match erro {
+                        crate::datetime::ErroData::Formato => Error::new(
+                            sqlstate::INVALID_DATETIME_FORMAT,
+                            format!("invalid input syntax for type {}: \"{}\"", ty.name(), s),
+                        ),
+                        crate::datetime::ErroData::Intervalo => Error::new(
+                            sqlstate::DATETIME_FIELD_OVERFLOW,
+                            format!("date/time field value out of range: \"{s}\""),
+                        ),
+                    })?;
+                // Em `timestamp` o deslocamento é ignorado, como no Postgres.
+                let utc = match (com_fuso, deslocamento) {
+                    (true, Some(off)) => local - off * 1_000_000,
+                    _ => local,
+                };
+                Ok(if com_fuso {
+                    Value::TimestampTz(utc)
+                } else {
+                    Value::Timestamp(utc)
+                })
+            }
 
             (Value::Text(s), DataType::Int4) => parse_text(&s, DataType::Int4).and_then(|n| {
                 i32::try_from(n)
@@ -110,6 +154,8 @@ impl Value {
             Value::Text(s) => Some(s.clone()),
             Value::Bool(true) => Some("t".to_owned()),
             Value::Bool(false) => Some("f".to_owned()),
+            Value::Timestamp(us) => Some(crate::datetime::formatar(*us, false)),
+            Value::TimestampTz(us) => Some(crate::datetime::formatar(*us, true)),
         }
     }
 
@@ -125,6 +171,7 @@ impl Value {
             }
             (Text(a), Text(b)) => Some(a.cmp(b)),
             (Bool(a), Bool(b)) => Some(a.cmp(b)),
+            (Timestamp(a) | TimestampTz(a), Timestamp(b) | TimestampTz(b)) => Some(a.cmp(b)),
             (a, b) => {
                 return Err(Error::new(
                     sqlstate::UNDEFINED_FUNCTION,
@@ -149,6 +196,8 @@ fn io_text(v: &Value) -> String {
         Value::Float8(n) => n.to_string(),
         Value::Text(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
+        Value::Timestamp(us) => crate::datetime::formatar(*us, false),
+        Value::TimestampTz(us) => crate::datetime::formatar(*us, true),
     }
 }
 

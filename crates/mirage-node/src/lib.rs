@@ -320,5 +320,9 @@ fn push_value(out: &mut String, v: &Value) {
         Value::Float8(_) => out.push_str("null"),
         Value::Text(s) => push_json_str(out, s),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        // Datas vão como texto do Postgres; o shim do knex converte para Date.
+        Value::Timestamp(_) | Value::TimestampTz(_) => {
+            push_json_str(out, &v.to_text().unwrap_or_default());
+        }
     }
 }
