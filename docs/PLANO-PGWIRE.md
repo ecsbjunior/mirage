@@ -209,14 +209,33 @@ Cada etapa só começa quando as dependências dela passam no critério de aceit
   - Com `DEBUG=knex:query`, o log mostra `select version();`, `create table "usuarios" (...)`, `insert into "usuarios" (...) values ($1, ...)` e `where "id" > $1 order by "id" desc limit $2 offset $3`.
 - **Depende de:** etapa 7.
 
-### Etapa 9 (opcional): binding Node com parâmetros e `listen()`
+### Etapa 8b: DDL que o knex gera
+
+- **Objetivo:** aceitar `varchar(n)`, `serial`, `PRIMARY KEY`, `DEFAULT` e `IN`, com o mesmo critério de fidelidade do corpus. **[Decidido §2]**
+- **Entregáveis:**
+  - **`varchar(n)` e `varchar`:** coluna de texto com limite. Valor mais longo que `n` gera `22001`. Sem `n`, sem limite. Protocolo: OID `text` (25); o Postgres usa `varchar` (1043). **[Sugestão]** é uma divergência registrada, sem efeito no knex.
+  - **`serial` e `bigserial`:** `int4` e `int8` `NOT NULL` com contador próprio da coluna, começando em 1. Linha sem valor, ou com `DEFAULT`, pega o próximo valor. Valor explícito não move o contador, como no Postgres (sequência não é ajustada). **[Sugestão]**
+  - **`PRIMARY KEY`:** em coluna (`id int4 PRIMARY KEY`) ou em constraint de tabela com uma coluna. Implica `NOT NULL`. Nulo gera `23502`; duplicado gera `23505`. Chave com mais de uma coluna gera `0A000`. **[Sugestão]** A checagem é linear sobre as linhas; índice fica para depois.
+  - **`DEFAULT`:** só constante (literal, número negativo, string, booleano, `NULL`). Função ou expressão gera `0A000`. A palavra `DEFAULT` em `VALUES` usa o padrão da coluna. **[Sugestão]**
+  - **`IN (...)`:** vira um `OR` de comparações de igualdade, então o NULL segue a lógica de três valores. `NOT IN` vira `NOT` dessa expressão. Subconsulta em `IN` continua `0A000`. **[Sugestão]**
+  - **Atomicidade:** um INSERT que falha em qualquer linha (nulo, duplicado, tamanho) não grava nenhuma. Também valem para as linhas do mesmo INSERT entre si.
+  - **Erros novos no `sqlstate`:** `22001` (valor longo demais) e `23505` (chave duplicada).
+- **Aceite:**
+  - corpus novo `corpus/cases/13-ddl-knex.slt` com os casos acima, rodando no runner Rust, no Node e em `fidelidade.rs` (com Postgres real, sem `# skip`);
+  - `cargo test -p mirage-pgwire` cobre o corpus pelo protocolo com a mesma regra;
+  - `npm run test:wire` com um teste knex que cria tabela com `increments()`, `string(20)`, `.primary()` e `whereIn`, insere, lê e espera `23505` ao repetir uma chave.
+- **Depende de:** etapa 8.
+
+### Etapa 9: binding Node com parâmetros e `listen()`
 
 - **Objetivo:** o mesmo `Database` acessível pelo napi e pela rede. **[Decidido §10]**
 - **Entregáveis:**
-  - `Mirage.query(sql, params?)` via `prepare`/`bind`.
-  - `Mirage.listen({ host?, port? }) -> Promise<{ port, close() }>`, com `tokio` no binding e estado `Arc<Mutex<Database>>` mais uma `Session` própria.
-- **Aceite:** um teste Node cria a tabela com `m.query`, conecta com `pg` em `m.listen({ port: 0 })` e lê as linhas.
-- **Depende de:** etapa 8.
+  - `Mirage.query(sql, params?)`: parse, `prepare`, `bind` e execução. Com parâmetros, a SQL precisa ter um único comando (`42601` se tiver mais). Número inteiro que cabe em 32 bits vai como `int4`, outro inteiro como `int8`, o resto como `float8`; string como `text`; booleano como `bool`; `null` como NULL. O `bind` ajusta ao tipo que o servidor fixou. **[Sugestão]**
+  - `Mirage.listen({ host?, port? }) -> Promise<MirageServer>`, em que `MirageServer` tem `port` e `close()`. `close()` para de aceitar conexões e encerra as abertas. **[Sugestão]** A instância guarda `Arc<Mutex<Database>>`, e a `Session` própria fica no objeto.
+  - `mirage_pgwire` expõe um `serve` cancelável: as conexões vivem num `JoinSet`, então abortar a tarefa encerra tudo.
+  - Os testes de Node passam a usar `listen({ port: 0 })`, como manda o §10 do ADR. **[Sugestão]** Os testes da etapa 7 e 8 continuam usando o binário, que segue como teste do servidor de verdade.
+- **Aceite:** `lib/test/listen.test.mjs` cria a tabela com `m.query`, conecta com `pg` em `m.listen({ port: 0 })` e lê as linhas. Também cobre `close()` e `query` com parâmetros.
+- **Depende de:** etapa 8b (a DDL, para que o knex funcione contra o binding).
 
 ### CI
 
