@@ -37,6 +37,16 @@ pub enum Expr {
         expr: Box<Expr>,
         negated: bool,
     },
+    /// `expr [NOT] LIKE pattern`, e `ILIKE` quando `insensitive`. `%` casa qualquer sequência,
+    /// `_` um caractere, e `\` escapa o seguinte.
+    Like {
+        expr: Box<Expr>,
+        pattern: Box<Expr>,
+        negated: bool,
+        insensitive: bool,
+    },
+    /// `coalesce(a, b, ...)`: o primeiro valor que não é NULL.
+    Coalesce(Vec<Expr>),
     /// Agregação sem `GROUP BY`. `arg` é `None` em `count(*)`.
     Aggregate {
         func: AggFunc,
@@ -206,6 +216,15 @@ pub(crate) fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         }
         Expr::Aggregate { arg, .. } => {
             if let Some(a) = arg {
+                visit_mut(a, f);
+            }
+        }
+        Expr::Like { expr, pattern, .. } => {
+            visit_mut(expr, f);
+            visit_mut(pattern, f);
+        }
+        Expr::Coalesce(args) => {
+            for a in args {
                 visit_mut(a, f);
             }
         }

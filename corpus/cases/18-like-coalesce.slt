@@ -1,0 +1,84 @@
+# LIKE, ILIKE e coalesce.
+
+statement ok
+CREATE TABLE txt (id int4 PRIMARY KEY, nome text, grande int8);
+
+statement ok
+INSERT INTO txt VALUES (1, 'Ana', 10), (2, 'bruno', NULL), (3, 'a%b', 30), (4, NULL, NULL);
+
+query I
+SELECT id FROM txt WHERE nome LIKE 'A%' ORDER BY id
+----
+1
+
+query I
+SELECT id FROM txt WHERE nome LIKE 'b____' ORDER BY id
+----
+2
+
+query I
+SELECT id FROM txt WHERE nome LIKE 'b_uno' ORDER BY id
+----
+2
+
+query I
+SELECT id FROM txt WHERE nome NOT LIKE '%a%' ORDER BY id
+----
+2
+
+query I
+SELECT id FROM txt WHERE nome ILIKE 'a%' ORDER BY id
+----
+1
+3
+
+# O escape padrão é a barra invertida: `\%` casa o caractere %.
+query I
+SELECT id FROM txt WHERE nome LIKE 'a\%b' ORDER BY id
+----
+3
+
+# NULL não casa com LIKE nem com NOT LIKE.
+query I
+SELECT id FROM txt WHERE nome NOT LIKE 'zzz' ORDER BY id
+----
+1
+2
+3
+
+query T
+SELECT coalesce(nome, 'vazio') FROM txt ORDER BY id
+----
+Ana
+bruno
+a%b
+vazio
+
+# O tipo é o da coluna mesmo quando o primeiro valor é NULL.
+query I
+SELECT coalesce(grande, 0) FROM txt ORDER BY id
+----
+10
+0
+30
+0
+
+query I
+SELECT coalesce(NULL, NULL)
+----
+NULL
+
+statement error 42804
+SELECT coalesce(nome, id) FROM txt;
+
+# O erro só aparece quando o casamento chega à barra final com texto ainda sobrando.
+statement error 22025
+SELECT id FROM txt WHERE nome LIKE 'b\';
+
+# Se o texto acaba antes, não há erro: o resultado é falso (como no Postgres).
+query I
+SELECT id FROM txt WHERE nome LIKE 'bruno\'
+----
+
+statement error 42883
+SELECT id FROM txt WHERE id LIKE '1%';

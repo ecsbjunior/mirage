@@ -182,6 +182,15 @@ impl Inference {
                     self.walk(a, table, None);
                 }
             }
+            Expr::Like { expr, pattern, .. } => {
+                self.walk(expr, table, Some(DataType::Text));
+                self.walk(pattern, table, Some(DataType::Text));
+            }
+            Expr::Coalesce(args) => {
+                for a in args {
+                    self.walk(a, table, None);
+                }
+            }
         }
     }
 }
@@ -206,6 +215,15 @@ fn substitute(e: &mut Expr, values: &[Value]) {
         Expr::Not(x) | Expr::IsNull { expr: x, .. } => substitute(x, values),
         Expr::Aggregate { arg, .. } => {
             if let Some(a) = arg {
+                substitute(a, values);
+            }
+        }
+        Expr::Like { expr, pattern, .. } => {
+            substitute(expr, values);
+            substitute(pattern, values);
+        }
+        Expr::Coalesce(args) => {
+            for a in args {
                 substitute(a, values);
             }
         }

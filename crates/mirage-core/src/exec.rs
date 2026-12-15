@@ -750,7 +750,139 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
             Some(DataType::Bool)
         }
         Expr::Aggregate { func, arg } => check_aggregate(*func, arg.as_deref(), table)?,
+        Expr::Like { expr, pattern, .. } => {
+            for e in [expr.as_ref(), pattern.as_ref()] {
+                match check_expr(e, table)? {
+                    None | Some(DataType::Text) => {}
+                    Some(t) => return Err(undefined_like(t)),
+                }
+            }
+            Some(DataType::Bool)
+        }
+        Expr::Coalesce(args) => {
+            let mut tipo: Option<DataType> = None;
+            for a in args {
+                if let Some(t) = check_expr(a, table)? {
+                    tipo = Some(match tipo {
+                        None => t,
+                        Some(atual) => common_type(atual, t).ok_or_else(|| {
+                            Error::new(
+                                sqlstate::DATATYPE_MISMATCH,
+                                format!(
+                                    "COALESCE types {} and {} cannot be matched",
+                                    atual.name(),
+                                    t.name()
+                                ),
+                            )
+                        })?,
+                    });
+                }
+            }
+            tipo
+        }
     })
+}
+
+fn undefined_like(t: DataType) -> Error {
+    Error::new(
+        sqlstate::UNDEFINED_FUNCTION,
+        format!("operator does not exist: {} ~~ text", t.name()),
+    )
+}
+
+/// Tipo comum de duas expressões de `coalesce`: o mesmo tipo, inteiros juntos viram `int8`,
+/// e inteiro com `float8` vira `float8`. Outros pares não têm tipo comum.
+fn common_type(a: DataType, b: DataType) -> Option<DataType> {
+    use DataType::*;
+    match (a, b) {
+        (x, y) if x == y => Some(x),
+        (Int4 | Int8, Int4 | Int8) => Some(Int8),
+        (Int4 | Int8 | Float8, Int4 | Int8 | Float8) => Some(Float8),
+        _ => None,
+    }
+}
+
+/// Tipo estático de uma expressão sobre as colunas `cols`, quando dá para saber sem o valor.
+/// Usado pelo `coalesce`, que precisa devolver o valor no tipo do resultado mesmo quando o
+/// primeiro valor é NULL.
+fn static_type(e: &Expr, cols: &[Column]) -> Option<DataType> {
+    match e {
+        Expr::Column(name) => cols.iter().find(|c| &c.name == name).map(|c| c.ty),
+        Expr::Literal(v) => v.data_type(),
+        Expr::Coalesce(args) => args
+            .iter()
+            .filter_map(|a| static_type(a, cols))
+            .reduce(|a, b| common_type(a, b).unwrap_or(a)),
+        _ => None,
+    }
+}
+
+/// Casamento de LIKE. O padrão vira uma sequência de tokens (qualquer sequência, um caractere,
+/// ou literal). `ILIKE` compara sem diferença de maiúsculas.
+fn like_match(texto: &str, padrao: &str, sem_caso: bool) -> Result<bool> {
+    #[derive(Clone, Copy)]
+    enum Tok {
+        Qualquer,
+        Um,
+        Letra(char),
+        /// Barra invertida no fim do padrão: erro, mas só quando o casamento chega até ela,
+        /// como no Postgres (`'Ana' LIKE 'abc\\'` dá falso).
+        Erro,
+    }
+    let (texto, padrao) = if sem_caso {
+        (texto.to_lowercase(), padrao.to_lowercase())
+    } else {
+        (texto.to_owned(), padrao.to_owned())
+    };
+    let mut tokens = Vec::new();
+    let mut it = padrao.chars();
+    while let Some(c) = it.next() {
+        tokens.push(match c {
+            '%' => Tok::Qualquer,
+            '_' => Tok::Um,
+            '\\' => match it.next() {
+                Some(x) => Tok::Letra(x),
+                None => Tok::Erro,
+            },
+            x => Tok::Letra(x),
+        });
+    }
+    let t: Vec<char> = texto.chars().collect();
+    let (mut i, mut j) = (0usize, 0usize);
+    // Último `%` visto e a posição do texto em que ele começou a casar.
+    let mut estrela: Option<(usize, usize)> = None;
+    let erro = || {
+        Error::new(
+            sqlstate::INVALID_ESCAPE_SEQUENCE,
+            "LIKE pattern must not end with escape character",
+        )
+    };
+    while i < t.len() {
+        match tokens.get(j) {
+            Some(Tok::Erro) => return Err(erro()),
+            Some(Tok::Qualquer) => {
+                estrela = Some((j, i));
+                j += 1;
+            }
+            Some(Tok::Um) => {
+                i += 1;
+                j += 1;
+            }
+            Some(Tok::Letra(c)) if *c == t[i] => {
+                i += 1;
+                j += 1;
+            }
+            _ => match estrela {
+                Some((ej, ei)) => {
+                    j = ej + 1;
+                    i = ei + 1;
+                    estrela = Some((ej, ei + 1));
+                }
+                None => return Ok(false),
+            },
+        }
+    }
+    Ok(tokens[j..].iter().all(|t| matches!(t, Tok::Qualquer)))
 }
 
 /// Tipo do resultado de uma agregação. `count` é `int8`; `max` e `min` herdam o tipo da coluna;
@@ -985,6 +1117,7 @@ fn projection(select: &Select, table: Option<&Table>) -> Result<(Vec<ColumnMeta>
                     (Some(a), _) => a.clone(),
                     (None, Expr::Column(c)) => c.clone(),
                     (None, Expr::Aggregate { func, .. }) => func.name().to_owned(),
+                    (None, Expr::Coalesce(_)) => "coalesce".to_owned(),
                     (None, _) => "?column?".to_owned(),
                 };
                 metas.push(ColumnMeta {
@@ -1050,6 +1183,38 @@ fn default_outside_insert() -> Error {
 fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value> {
     Ok(match expr {
         Expr::Default => return Err(default_outside_insert()),
+        Expr::Like {
+            expr,
+            pattern,
+            negated,
+            insensitive,
+        } => {
+            let t = eval(expr, row, cols)?;
+            let p = eval(pattern, row, cols)?;
+            match (t, p) {
+                (Value::Null, _) | (_, Value::Null) => Value::Null,
+                (Value::Text(t), Value::Text(p)) => {
+                    Value::Bool(like_match(&t, &p, *insensitive)? != *negated)
+                }
+                _ => return Err(undefined_like(DataType::Int4)),
+            }
+        }
+        Expr::Coalesce(args) => {
+            // O tipo do resultado vem das colunas, para que um NULL não mude o tipo do valor.
+            let tipo = static_type(expr, cols);
+            let mut escolhido = Value::Null;
+            for a in args {
+                let v = eval(a, row, cols)?;
+                if !v.is_null() {
+                    escolhido = match tipo {
+                        Some(t) => v.coerce_to(t)?,
+                        None => v,
+                    };
+                    break;
+                }
+            }
+            escolhido
+        }
         Expr::Aggregate { .. } => {
             return Err(Error::new(
                 sqlstate::GROUPING_ERROR,

@@ -23,6 +23,7 @@ pub mod sqlstate {
     pub const UNDEFINED_PARAMETER: &str = "42P02";
     pub const FEATURE_NOT_SUPPORTED: &str = "0A000";
     pub const GROUPING_ERROR: &str = "42803";
+    pub const INVALID_ESCAPE_SEQUENCE: &str = "22025";
     pub const INVALID_TABLE_DEFINITION: &str = "42P16";
 }
 

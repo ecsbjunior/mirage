@@ -407,6 +407,21 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
         },
         E::Nested(inner) => expr(inner)?,
         E::Function(f) if is_aggregate_name(f) => aggregate_call(f)?,
+        E::Function(f) if is_named(f, "coalesce") => coalesce_call(f)?,
+        E::Like {
+            negated,
+            any,
+            expr: value,
+            pattern,
+            escape_char,
+        } => like_expr(value, pattern, *negated, *any, escape_char.is_some(), false)?,
+        E::ILike {
+            negated,
+            any,
+            expr: value,
+            pattern,
+            escape_char,
+        } => like_expr(value, pattern, *negated, *any, escape_char.is_some(), true)?,
         // Funções de sistema sem argumentos, como `version()`. A sessão as resolve.
         E::Function(f) => {
             match &f.args {
@@ -647,6 +662,64 @@ fn set_value(e: &ast::Expr) -> Result<String> {
         },
         _ => unsupported("valor de SET"),
     }
+}
+
+fn is_named(f: &ast::Function, nome: &str) -> bool {
+    matches!(
+        f.name.0.as_slice(),
+        [ObjectNamePart::Identifier(id)] if ident_name(id) == nome
+    )
+}
+
+fn like_expr(
+    value: &ast::Expr,
+    pattern: &ast::Expr,
+    negated: bool,
+    any: bool,
+    escape: bool,
+    insensitive: bool,
+) -> Result<Expr> {
+    if any || escape {
+        return unsupported("LIKE com ESCAPE ou ANY");
+    }
+    Ok(Expr::Like {
+        expr: Box::new(expr(value)?),
+        pattern: Box::new(expr(pattern)?),
+        negated,
+        insensitive,
+    })
+}
+
+/// `coalesce(a, b, ...)`: só argumentos posicionais, sem DISTINCT, FILTER ou OVER.
+fn coalesce_call(f: &ast::Function) -> Result<Expr> {
+    use ast::{FunctionArg, FunctionArgExpr, FunctionArguments};
+    if f.filter.is_some() || f.over.is_some() {
+        return unsupported("FILTER ou OVER em coalesce");
+    }
+    let FunctionArguments::List(list) = &f.args else {
+        return Err(Error::new(
+            sqlstate::SYNTAX_ERROR,
+            "coalesce() requires at least one argument",
+        ));
+    };
+    if list.duplicate_treatment.is_some() || !list.clauses.is_empty() {
+        return unsupported("DISTINCT ou cláusulas em coalesce");
+    }
+    if list.args.is_empty() {
+        return Err(Error::new(
+            sqlstate::SYNTAX_ERROR,
+            "coalesce() requires at least one argument",
+        ));
+    }
+    let args = list
+        .args
+        .iter()
+        .map(|a| match a {
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => expr(e),
+            _ => unsupported("argumento nomeado ou curinga em coalesce"),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Expr::Coalesce(args))
 }
 
 fn is_aggregate_name(f: &ast::Function) -> bool {
