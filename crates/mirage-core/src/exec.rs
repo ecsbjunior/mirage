@@ -1014,6 +1014,7 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
         Expr::Literal(v) => v.data_type(),
         Expr::Function(name) => match name.as_str() {
             "version" | "current_schema" | "current_database" => Some(DataType::Text),
+            "now" | "current_timestamp" => Some(DataType::TimestampTz),
             other => return Err(undefined_function(other)),
         },
         // Tipo do parâmetro só é conhecido com o bind (etapa 2).

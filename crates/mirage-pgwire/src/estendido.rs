@@ -180,7 +180,7 @@ fn decode_param(portal: &Portal<Stmt>, idx: usize, ty: DataType) -> PgWireResult
         // Binário: microssegundos desde 2000-01-01. Texto: o mesmo que a coluna aceitaria.
         DataType::Timestamp | DataType::TimestampTz => {
             if portal.parameter_format.is_binary(idx) {
-                portal.parameter::<i64>(idx, &pg).map(|v| {
+                portal.parameter::<i64>(idx, &Type::INT8).map(|v| {
                     v.map_or(Value::Null, |us| {
                         let us = us + mirage_core::datetime::EPOCA_POSTGRES_US;
                         if ty == DataType::TimestampTz {
@@ -191,7 +191,7 @@ fn decode_param(portal: &Portal<Stmt>, idx: usize, ty: DataType) -> PgWireResult
                     })
                 })
             } else {
-                match portal.parameter::<String>(idx, &pg)? {
+                match portal.parameter::<String>(idx, &Type::TEXT)? {
                     None => Ok(Value::Null),
                     Some(s) => {
                         return Value::from_text(ty, &s).map_err(|e| user_error(&e));
