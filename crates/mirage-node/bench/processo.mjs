@@ -84,6 +84,50 @@ export async function medirCenario(libNome, cenarioId, n, opcoes = {}) {
   }
 }
 
+const MB = (bytes) => Math.round((bytes / 1024 / 1024) * 100) / 100;
+
+/**
+ * Modo memoria: uma execução só, com o banco mantido vivo, e a memória antes e depois.
+ * O RSS é a medida principal: os dados do mirage ficam no heap do Rust, que o heapUsed não vê.
+ * Roda num processo próprio para o malloc não somar rodadas.
+ */
+export async function memoriaCenario(libNome, cenarioId, n) {
+  const cen = porId(cenarioId);
+  const tamanho = n ?? cen.n;
+  const adaptador = await ADAPTADORES[libNome]();
+  const base = { lib: libNome, versao: adaptador.versao(), cenario: cen.id, n: tamanho, modo: 'memoria' };
+  if (typeof global.gc !== 'function') throw new Error('rode com --expose-gc');
+  global.gc();
+  global.gc();
+  const antes = process.memoryUsage();
+  // Mantido vivo até o fim do processo: sem isso o GC libera o banco antes de medir.
+  const ctx = { adapter: adaptador, bancos: [], knexes: [] };
+  try {
+    await cen.preparar(ctx, tamanho);
+    await cen.executar(ctx, tamanho);
+    global.gc();
+    global.gc();
+    const depois = process.memoryUsage();
+    const pico = process.resourceUsage().maxRSS; // KiB no Linux
+    return {
+      ...base,
+      status: 'ok',
+      rss_base_mb: MB(antes.rss),
+      rss_fim_mb: MB(depois.rss),
+      delta_rss_mb: MB(depois.rss - antes.rss),
+      pico_rss_mb: MB(pico * 1024),
+      heap_used_mb: MB(depois.heapUsed),
+      external_mb: MB(depois.external),
+    };
+  } catch (err) {
+    return {
+      ...base,
+      status: classificar(err),
+      erro: { codigo: err?.code ?? null, mensagem: String(err?.message ?? err).split('\n')[0] },
+    };
+  }
+}
+
 async function principal() {
   const { values } = parseArgs({
     options: {
@@ -101,6 +145,8 @@ async function principal() {
   let resultado;
   if (values.modo === 'conferir') {
     resultado = await conferir(values.lib, values.cenario, n);
+  } else if (values.modo === 'memoria') {
+    resultado = await memoriaCenario(values.lib, values.cenario, n);
   } else if (values.modo === 'medir') {
     resultado = await medirCenario(values.lib, values.cenario, n, {
       aquecimento: values.aquecimento !== undefined ? Number(values.aquecimento) : undefined,
