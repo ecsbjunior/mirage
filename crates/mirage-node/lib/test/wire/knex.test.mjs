@@ -75,6 +75,20 @@ test('increments, string(n), whereIn e chave repetida com a erro 23505', async (
   );
 });
 
+test('insert com chaves diferentes: DEFAULT misturado com $n', async () => {
+  // O knex manda DEFAULT para as colunas que faltam em uma linha e $n para as outras.
+  await knex('contas').insert([{ nome: 'Dani' }, { id: 50, nome: 'Eva', saldo: 7 }]);
+
+  // Os INSERTs que falharam antes já gastaram valores do serial (como no Postgres),
+  // então o id de Dani não é fixo: confere-se que veio do serial, depois de 3.
+  const [dani] = await knex('contas').where('nome', 'Dani');
+  assert.ok(dani.id > 3, `id de Dani veio do serial: ${dani.id}`);
+  assert.equal(dani.saldo, null);
+
+  const [eva] = await knex('contas').where('nome', 'Eva');
+  assert.deepEqual(eva, { id: 50, nome: 'Eva', saldo: '7' });
+});
+
 test('float() gera real, ainda sem suporte: erro 0A000 com mensagem clara', async () => {
   await assert.rejects(
     knex.schema.createTable('sem_real', (t) => {
