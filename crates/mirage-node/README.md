@@ -114,3 +114,36 @@ npm run test:wire    # suíte pelo protocolo (pg real)
 ## Distribuição
 
 O pacote ainda não tem publicação: o `files` do `package.json` lista só os arquivos JS, e o binário `mirage.<plataforma>.node` fica de fora do tarball. Para publicar, falta gerar um pacote por plataforma (padrão do napi-rs) e uma etapa de release. Até lá, use o caminho local descrito acima.
+
+## Benchmark: mirage x pg-mem
+
+`bench/` compara o mirage com o pg-mem no caminho knex em processo, o mesmo uso de `createKnex`. Não roda em `npm test` nem no CI: número de benchmark em máquina compartilhada é barulhento. O plano e as decisões estão em [docs/PLANO-BENCH.md](../../docs/PLANO-BENCH.md).
+
+```sh
+npm run bench                   # run completo: portão, medição, memória e relatório
+npm run bench -- --rapido       # validação do fluxo, com poucas rodadas: não é número final
+npm run bench -- --repeticoes 3 --saida bench/resultados/minha-maquina.md
+```
+
+O que sai, em `bench/resultados/` (ignorado pelo git):
+- `<nome>.md`: relatório com máquina, versões, tabela de tempo, GC, memória e os cenários fora da comparação;
+- `<nome>.json`: dados brutos, para gerar outro relatório depois.
+
+### Como ler
+
+- **Razão** = mediana do pg-mem / mediana do mirage. Acima de 1, o mirage é mais rápido naquele cenário.
+- **`n`** é o número de rodadas medidas. Com menos de 20, o p95 é quase o máximo: trate-o como indicação, não como garantia.
+- **Rodada fria** é a primeira do processo e não entra na mediana.
+- **Fora da comparação** lista o que não roda nas duas bibliotecas, com o erro de cada lado. Um número de um lado só não se compara com o outro.
+
+### Recomendações de máquina
+
+- Notebook na tomada, sem outras cargas pesadas, e com o governor de CPU em `performance` quando possível (o relatório mostra o governor usado).
+- Compare só execuções na mesma máquina, com o mesmo commit.
+- Se a carga inicial passar de metade dos núcleos, o relatório avisa: repita a execução.
+
+### Limitações
+
+- Mede o caminho em processo (knex), não o protocolo, nem o PostgreSQL real.
+- Não mede concorrência nem volumes acima de 10.000 linhas.
+- Só o subconjunto comum às duas bibliotecas. Hoje o C4 (update e delete) fica de fora porque o mirage ainda não tem esses comandos, e o C5-S (schema por teste) porque o pg-mem não aceita `drop schema ... cascade`. Quando uma das duas ganhar o comando, basta rodar de novo.
