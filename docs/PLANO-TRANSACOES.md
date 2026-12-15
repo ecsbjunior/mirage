@@ -1,6 +1,6 @@
 # Plano: transações (item 4 do roadmap)
 
-Status: em implementação. Itens da seção 4 marcados conforme cada etapa é commitada.
+Status: etapas 1 a 4 implementadas e verificadas; etapa 5 (documentação e ADR) em andamento.
 
 ## 1. Objetivo
 

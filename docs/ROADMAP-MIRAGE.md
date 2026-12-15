@@ -23,11 +23,10 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 - **Evidência:** sondagem de SQL (2026-12-15). Asserções de teste costumam usar `count`.
 - **Plano:** a fazer. Começa por `count(*)` sem `GROUP BY`.
 
-### 4. Transações: BEGIN, COMMIT, ROLLBACK e knex.transaction
-- **Problema:** `BEGIN` dá `0A000`, e `knex.transaction(...)` também.
-- **Evidência:** sondagem; knex-suite tem o teste "knex.transaction rejeita com 0A000".
-- **Proposta:** cada sessão guarda uma cópia do banco no `BEGIN`; `ROLLBACK` restaura, `COMMIT` descarta a cópia. Para banco de teste em memória, o custo é aceitável. Decidir com o Opus se a cópia é do banco inteiro ou só das tabelas tocadas.
-- **Efeito:** o teste "transaction rejeita" muda para comportamento real; knex-suite ganha casos de commit e rollback.
+### 4. Transações: BEGIN, COMMIT, ROLLBACK e knex.transaction (concluído nas etapas 1 a 4 do plano)
+- **Problema:** `BEGIN` dava `0A000`, e `knex.transaction(...)` também.
+- **Resultado:** cada sessão guarda uma cópia do banco no `BEGIN`; `COMMIT` troca o banco compartilhado pela cópia se nenhuma escrita aconteceu desde o `BEGIN` (senão `40001`); `ROLLBACK` descarta a cópia. Transação abortada responde `25P02` até o fim. Plano em `docs/PLANO-TRANSACOES.md`.
+- **Pendências:** `SAVEPOINT` e níveis de isolamento continuam `0A000`. Relaxar o `40001` exige registrar as tabelas tocadas por transação.
 
 ### 5. RETURNING (concluído: commits `c6560ad` e seguinte)
 - **Problema:** `INSERT ... RETURNING` dava `0A000`.
@@ -52,6 +51,7 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 
 ## Já concluídos nesta frente
 
+- Transações: BEGIN, COMMIT e ROLLBACK, `knex.transaction`, e transação abortada com `25P02` (etapas 1 a 4 de `docs/PLANO-TRANSACOES.md`).
 - Uma só chave primária por tabela, com 42P16 (commit `95fbd76`).
 - Índice hash na chave primária: lote de 10.000 com PK ficou em 1,02 vez o lote sem PK, antes 2,33 (`bench/resultados/pk-indice.md`).
 - count(*), count(expr), max, min e sum sem GROUP BY (commit `3547ab5`); DISTINCT e GROUP BY continuam pendentes.

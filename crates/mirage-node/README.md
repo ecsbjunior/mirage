@@ -91,7 +91,10 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 
 | Caso | Código | Observação |
 |---|---|---|
-| `knex.transaction` / `BEGIN` | `0A000` | Transações não existem no MVP |
+| `SAVEPOINT`, `ROLLBACK TO`, `BEGIN` com modo de isolamento, `AND CHAIN` | `0A000` | Só `BEGIN`, `COMMIT` e `ROLLBACK` simples |
+| Transação concorrente | `40001` | `COMMIT` falha se outra sessão escreveu desde o `BEGIN`; a transação é desfeita e deve ser refeita |
+| Escritas de outras sessões | — | Uma transação vê um snapshot do banco tirado no `BEGIN`; só ela vê as próprias escritas até o `COMMIT` |
+| `SET search_path` dentro de transação | — | Não é desfeito pelo `ROLLBACK` (o Postgres desfaz) |
 | `stream()` do knex | `0A000` | Só `createKnex` (no protocolo, o `pg` de verdade decide) |
 | `.timeout(ms, { cancel: true })` | erro do knex | O mirage não cancela consultas em andamento |
 | `float()` / tipo `real` | `0A000` | Use `double` |
