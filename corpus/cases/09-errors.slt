@@ -8,7 +8,7 @@ UPDATE nada SET a = 1;
 
 # skip: postgres
 statement error 0A000
-UPDATE t_inexistente_mas_com_returning SET a = 1 RETURNING a;
+UPDATE nada SET a = 1 FROM outra;
 
 # skip: postgres
 statement error 0A000

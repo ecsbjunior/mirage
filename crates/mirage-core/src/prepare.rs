@@ -30,7 +30,12 @@ pub fn prepare(
     let path = session.search_path();
     let mut inf = Inference::default();
 
-    match &stmt {
+    // Com RETURNING, a inferência percorre o comando interno e depois a projeção.
+    let (interno, retorno) = match &stmt {
+        Statement::Returning { stmt, items } => (stmt.as_ref(), Some(items.as_slice())),
+        outro => (outro, None),
+    };
+    match interno {
         Statement::Select(s) => {
             let table = match &s.from {
                 Some(name) => Some(db.table(name, path)?),
@@ -97,6 +102,14 @@ pub fn prepare(
             }
         }
         _ => {}
+    }
+    if let (Some(items), Some(nome)) = (retorno, interno.write_table()) {
+        let table = db.table(nome, path)?;
+        for item in items {
+            if let SelectItem::Expr { expr, .. } = item {
+                inf.walk(expr, Some(table), None);
+            }
+        }
     }
 
     let count = inf.max.max(declared.len());

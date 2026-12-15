@@ -72,12 +72,10 @@ fn delete_sem_where_apaga_tudo_no_plano() {
 #[test]
 fn recusas_viram_0a000() {
     for sql in [
-        "UPDATE t SET a = 1 RETURNING a",
         "UPDATE t SET a = 1 FROM u",
         "UPDATE t x SET a = 1",
         "UPDATE t SET (a, b) = (1, 2)",
         "DELETE FROM t USING u",
-        "DELETE FROM t RETURNING id",
         "UPDATE t SET n = n + 1",
     ] {
         assert_eq!(erro(sql), "0A000", "sql: {sql}");
@@ -87,4 +85,16 @@ fn recusas_viram_0a000() {
 #[test]
 fn coluna_repetida_no_set_da_42601() {
     assert_eq!(erro("UPDATE t SET a = 1, a = 2"), "42601");
+}
+
+#[test]
+fn returning_vira_envelope_do_comando() {
+    let p = plano("DELETE FROM t WHERE id = 1 RETURNING id, nome AS n");
+    match p {
+        Statement::Returning { stmt, items } => {
+            assert!(matches!(*stmt, Statement::Delete { .. }));
+            assert_eq!(items.len(), 2);
+        }
+        outro => panic!("esperava Returning, veio {outro:?}"),
+    }
 }

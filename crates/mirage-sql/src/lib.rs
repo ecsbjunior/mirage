@@ -180,7 +180,6 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
         }
         S::Update(up) => {
             if up.from.is_some()
-                || up.returning.is_some()
                 || up.output.is_some()
                 || up.or.is_some()
                 || up.on_cluster.is_some()
@@ -205,16 +204,18 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 }
                 assignments.push((col, insert_value(&a.value)?));
             }
-            Ok(Statement::Update {
-                table,
-                assignments,
-                filter: up.selection.as_ref().map(expr).transpose()?,
-            })
+            with_returning(
+                Statement::Update {
+                    table,
+                    assignments,
+                    filter: up.selection.as_ref().map(expr).transpose()?,
+                },
+                up.returning.as_deref(),
+            )
         }
         S::Delete(del) => {
             if !del.tables.is_empty()
                 || del.using.is_some()
-                || del.returning.is_some()
                 || del.output.is_some()
                 || del.limit.is_some()
                 || !del.order_by.is_empty()
@@ -231,14 +232,17 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             let [only] = tables.as_slice() else {
                 return unsupported("DELETE de mais de uma tabela");
             };
-            Ok(Statement::Delete {
-                table: single_table(only)?,
-                filter: del.selection.as_ref().map(expr).transpose()?,
-            })
+            with_returning(
+                Statement::Delete {
+                    table: single_table(only)?,
+                    filter: del.selection.as_ref().map(expr).transpose()?,
+                },
+                del.returning.as_deref(),
+            )
         }
         S::Insert(ins) => {
-            if ins.returning.is_some() || ins.on.is_some() || ins.or.is_some() || ins.replace_into {
-                return unsupported("INSERT com RETURNING ou ON CONFLICT");
+            if ins.on.is_some() || ins.or.is_some() || ins.replace_into {
+                return unsupported("INSERT com ON CONFLICT");
             }
             let TableObject::TableName(name) = &ins.table else {
                 return unsupported("INSERT em função ou subconsulta de tabela");
@@ -270,11 +274,14 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                         .collect::<Result<Vec<_>>>()
                 })
                 .collect::<Result<Vec<_>>>()?;
-            Ok(Statement::Insert {
-                table: table_name(name)?,
-                columns,
-                rows,
-            })
+            with_returning(
+                Statement::Insert {
+                    table: table_name(name)?,
+                    columns,
+                    rows,
+                },
+                ins.returning.as_deref(),
+            )
         }
         S::Query(query) => translate_query(*query),
         _ => unsupported("comando SQL"),
@@ -337,6 +344,36 @@ fn translate_query(q: ast::Query) -> Result<Statement> {
     }))
 }
 
+/// Itens de projeção de SELECT ou de RETURNING.
+fn projection_items(items: &[AstSelectItem]) -> Result<Vec<SelectItem>> {
+    items
+        .iter()
+        .map(|item| match item {
+            AstSelectItem::UnnamedExpr(e) => Ok(SelectItem::Expr {
+                expr: expr(e)?,
+                alias: None,
+            }),
+            AstSelectItem::ExprWithAlias { expr: e, alias } => Ok(SelectItem::Expr {
+                expr: expr(e)?,
+                alias: Some(ident_name(alias)),
+            }),
+            AstSelectItem::Wildcard(_) => Ok(SelectItem::Wildcard),
+            _ => unsupported("item de projeção não suportado"),
+        })
+        .collect()
+}
+
+/// Envolve um comando de escrita com `RETURNING` quando há itens.
+fn with_returning(stmt: Statement, returning: Option<&[AstSelectItem]>) -> Result<Statement> {
+    match returning {
+        None => Ok(stmt),
+        Some(items) => Ok(Statement::Returning {
+            stmt: Box::new(stmt),
+            items: projection_items(items)?,
+        }),
+    }
+}
+
 fn translate_select(s: ast::Select) -> Result<Select> {
     let GroupByExpr::Expressions(groups, modifiers) = &s.group_by else {
         return unsupported("GROUP BY ALL");
@@ -368,22 +405,7 @@ fn translate_select(s: ast::Select) -> Result<Select> {
         _ => return unsupported("FROM com mais de uma tabela (JOIN)"),
     };
 
-    let projection = s
-        .projection
-        .iter()
-        .map(|item| match item {
-            AstSelectItem::UnnamedExpr(e) => Ok(SelectItem::Expr {
-                expr: expr(e)?,
-                alias: None,
-            }),
-            AstSelectItem::ExprWithAlias { expr: e, alias } => Ok(SelectItem::Expr {
-                expr: expr(e)?,
-                alias: Some(ident_name(alias)),
-            }),
-            AstSelectItem::Wildcard(_) => Ok(SelectItem::Wildcard),
-            _ => unsupported("item de projeção não suportado"),
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let projection = projection_items(&s.projection)?;
 
     let filter = s.selection.as_ref().map(expr).transpose()?;
 

@@ -63,20 +63,21 @@ pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Res
             columns,
             rows,
         } => {
-            let n = insert(db, session, &table, columns.as_deref(), rows)?;
+            let (n, _) = insert(db, session, &table, columns.as_deref(), rows, false)?;
             Ok(command(&format!("INSERT 0 {n}")))
         }
         Statement::Select(select) => select_rows(db, session, &select),
         Statement::Delete { table, filter } => {
-            let n = delete(db, session, &table, filter.as_ref())?;
+            let (n, _) = delete(db, session, &table, filter.as_ref(), false)?;
             Ok(command(&format!("DELETE {n}")))
         }
+        Statement::Returning { stmt, items } => returning(db, session, *stmt, &items),
         Statement::Update {
             table,
             assignments,
             filter,
         } => {
-            let n = update(db, session, &table, &assignments, filter.as_ref())?;
+            let (n, _) = update(db, session, &table, &assignments, filter.as_ref(), false)?;
             Ok(command(&format!("UPDATE {n}")))
         }
     }
@@ -170,6 +171,12 @@ pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Ve
             check_delete(t, filter.as_ref())?;
             Ok(Vec::new())
         }
+        Statement::Returning { stmt, items } => {
+            describe(db, session, stmt)?;
+            let nome = stmt.write_table().ok_or_else(sem_tabela_de_escrita)?;
+            let t = db.table(nome, session.search_path())?;
+            Ok(projection_of(items, Some(t))?.0)
+        }
         _ => Ok(Vec::new()),
     }
 }
@@ -194,13 +201,15 @@ fn check_duplicate_columns(columns: &[Column]) -> Result<()> {
     Ok(())
 }
 
+/// INSERT. Devolve quantas linhas entraram e, se `retorno`, as próprias linhas (para RETURNING).
 fn insert(
     db: &mut Database,
     session: &Session,
     table_name: &TableName,
     columns: Option<&[String]>,
     rows: Vec<Vec<Expr>>,
-) -> Result<usize> {
+    retorno: bool,
+) -> Result<(usize, Vec<Vec<Value>>)> {
     let path = session.search_path();
     // `None` marca `DEFAULT`: o valor da coluna sai do padrão, se houver.
     let rows = rows
@@ -249,35 +258,45 @@ fn insert(
         return Err(e);
     }
     let n = built.len();
+    let linhas = if retorno { built.clone() } else { Vec::new() };
     target.append(built);
-    Ok(n)
+    Ok((n, linhas))
 }
 
 /// Apaga as linhas que casam com o filtro. Devolve quantas foram apagadas.
+/// DELETE. Devolve quantas linhas saíram e, se `retorno`, as linhas apagadas.
 fn delete(
     db: &mut Database,
     session: &Session,
     table_name: &TableName,
     filter: Option<&Expr>,
-) -> Result<usize> {
+    retorno: bool,
+) -> Result<(usize, Vec<Vec<Value>>)> {
     let path = session.search_path();
     let table = db.table(table_name, path)?;
     check_delete(table, filter)?;
     let posicoes = matching_positions(table, filter)?;
     let n = posicoes.len();
+    let linhas = if retorno {
+        posicoes.iter().map(|&p| table.rows()[p].clone()).collect()
+    } else {
+        Vec::new()
+    };
     db.table_mut(table_name, path)?.delete(&posicoes);
-    Ok(n)
+    Ok((n, linhas))
 }
 
 /// Atualiza as linhas que casam com o filtro. Em duas fases: primeiro calcula e valida tudo
 /// sem tocar na tabela; só depois grava. Uma falha no meio não altera nenhuma linha.
+/// UPDATE. Devolve quantas linhas mudaram e, se `retorno`, as linhas com os valores novos.
 fn update(
     db: &mut Database,
     session: &Session,
     table_name: &TableName,
     assignments: &[(String, Expr)],
     filter: Option<&Expr>,
-) -> Result<usize> {
+    retorno: bool,
+) -> Result<(usize, Vec<Vec<Value>>)> {
     let path = session.search_path();
     let table = db.table(table_name, path)?;
 
@@ -300,8 +319,13 @@ fn update(
     let target = db.table(table_name, path)?;
     check_updated_keys(target, &novas)?;
     let n = novas.len();
+    let linhas = if retorno {
+        novas.iter().map(|(_, row)| row.clone()).collect()
+    } else {
+        Vec::new()
+    };
     db.table_mut(table_name, path)?.replace(novas);
-    Ok(n)
+    Ok((n, linhas))
 }
 
 /// Calcula as linhas novas. Todas as expressões de SET leem a linha antiga.
@@ -390,6 +414,73 @@ fn check_update(
     }
     check_delete(table, filter)?;
     Ok(alvos)
+}
+
+fn sem_tabela_de_escrita() -> Error {
+    Error::new(
+        sqlstate::FEATURE_NOT_SUPPORTED,
+        "RETURNING só existe em INSERT, UPDATE e DELETE",
+    )
+}
+
+/// Comando de escrita com `RETURNING`: executa, e projeta cada linha afetada.
+fn returning(
+    db: &mut Database,
+    session: &Session,
+    stmt: Statement,
+    items: &[SelectItem],
+) -> Result<QueryResult> {
+    if items.iter().any(|item| {
+        matches!(item, SelectItem::Expr { expr, .. }
+            if any_node(expr, &|e| matches!(e, Expr::Aggregate { .. })))
+    }) {
+        return Err(Error::new(
+            sqlstate::GROUPING_ERROR,
+            "aggregate functions are not allowed in RETURNING",
+        ));
+    }
+    let nome = stmt
+        .write_table()
+        .cloned()
+        .ok_or_else(sem_tabela_de_escrita)?;
+    let (tag, linhas) = match stmt {
+        Statement::Insert {
+            table,
+            columns,
+            rows,
+        } => {
+            let (n, l) = insert(db, session, &table, columns.as_deref(), rows, true)?;
+            (format!("INSERT 0 {n}"), l)
+        }
+        Statement::Update {
+            table,
+            assignments,
+            filter,
+        } => {
+            let (n, l) = update(db, session, &table, &assignments, filter.as_ref(), true)?;
+            (format!("UPDATE {n}"), l)
+        }
+        Statement::Delete { table, filter } => {
+            let (n, l) = delete(db, session, &table, filter.as_ref(), true)?;
+            (format!("DELETE {n}"), l)
+        }
+        _ => return Err(sem_tabela_de_escrita()),
+    };
+    let table = db.table(&nome, session.search_path())?;
+    let (metas, exprs) = projection_of(items, Some(table))?;
+    let mut rows = Vec::with_capacity(linhas.len());
+    for row in &linhas {
+        let mut out = Vec::with_capacity(exprs.len());
+        for e in &exprs {
+            out.push(eval(e, row, &table.columns)?);
+        }
+        rows.push(out);
+    }
+    Ok(QueryResult {
+        columns: metas,
+        rows,
+        command_tag: tag,
+    })
 }
 
 /// Posições das linhas que passam no filtro, em ordem. Usa o índice quando ele responde.
@@ -1093,9 +1184,17 @@ fn comparable(a: DataType, b: DataType) -> bool {
 }
 
 fn projection(select: &Select, table: Option<&Table>) -> Result<(Vec<ColumnMeta>, Vec<Expr>)> {
+    projection_of(&select.projection, table)
+}
+
+/// Metadados e expressões de uma lista de itens de projeção (SELECT ou RETURNING).
+fn projection_of(
+    items: &[SelectItem],
+    table: Option<&Table>,
+) -> Result<(Vec<ColumnMeta>, Vec<Expr>)> {
     let mut metas = Vec::new();
     let mut exprs = Vec::new();
-    for item in &select.projection {
+    for item in items {
         match item {
             SelectItem::Wildcard => {
                 let t = table.ok_or_else(|| {

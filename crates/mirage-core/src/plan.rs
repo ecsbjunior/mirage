@@ -142,6 +142,25 @@ pub enum Statement {
         table: TableName,
         filter: Option<Expr>,
     },
+    /// INSERT, UPDATE ou DELETE com `RETURNING`: a projeção vale para cada linha afetada
+    /// (as novas, em INSERT e UPDATE; as apagadas, em DELETE).
+    Returning {
+        stmt: Box<Statement>,
+        items: Vec<SelectItem>,
+    },
+}
+
+impl Statement {
+    /// Tabela que um comando de escrita altera, se ele for um.
+    pub fn write_table(&self) -> Option<&TableName> {
+        match self {
+            Statement::Insert { table, .. }
+            | Statement::Update { table, .. }
+            | Statement::Delete { table, .. } => Some(table),
+            Statement::Returning { stmt, .. } => stmt.write_table(),
+            _ => None,
+        }
+    }
 }
 
 /// Metadado de uma coluna do resultado.
@@ -204,6 +223,14 @@ pub(crate) fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Exp
         Statement::Delete {
             filter: Some(e), ..
         } => f(e),
+        Statement::Returning { stmt, items } => {
+            for_each_expr_mut(stmt, f);
+            for item in items {
+                if let SelectItem::Expr { expr, .. } = item {
+                    f(expr);
+                }
+            }
+        }
         _ => {}
     }
 }
