@@ -1,0 +1,139 @@
+# Índices e UNIQUE: unicidade imposta, nomes compartilhados com tabelas e DROP INDEX.
+
+statement ok
+CREATE TABLE idx (id int4 PRIMARY KEY, email text, cidade text, codigo int4);
+
+statement ok
+INSERT INTO idx VALUES (1, 'a@x', 'Recife', 10), (2, NULL, 'Recife', NULL), (3, NULL, 'Recife', NULL);
+
+# UNIQUE permite vários NULL.
+statement ok
+CREATE UNIQUE INDEX idx_email ON idx (email);
+
+statement ok
+INSERT INTO idx VALUES (4, NULL, 'Natal', 40);
+
+# Repetir o valor único dá 23505.
+statement error 23505
+INSERT INTO idx VALUES (5, 'a@x', 'Natal', 50);
+
+# Índice não único pode repetir valores.
+statement ok
+CREATE INDEX idx_cidade ON idx (cidade);
+
+# Nome já usado no schema: 42P07.
+statement error 42P07
+CREATE INDEX idx_cidade ON idx (codigo);
+
+# IF NOT EXISTS ignora o nome repetido.
+statement ok
+CREATE INDEX IF NOT EXISTS idx_cidade ON idx (codigo);
+
+# Tabela e índice dividem o mesmo espaço de nomes.
+statement error 42P07
+CREATE INDEX idx ON idx (codigo);
+
+statement error 42P07
+CREATE TABLE idx_cidade (a int4);
+
+# Coluna inexistente: 42703.
+statement error 42703
+CREATE INDEX idx_nada ON idx (nao_existe);
+
+# UNIQUE composto: a combinação é que não pode repetir.
+statement ok
+CREATE UNIQUE INDEX idx_cc ON idx (cidade, codigo);
+
+statement ok
+INSERT INTO idx VALUES (6, NULL, 'Recife', 11);
+
+statement error 23505
+INSERT INTO idx VALUES (7, NULL, 'Recife', 10);
+
+# UNIQUE sobre linhas que já se repetem: 23505 na criação.
+statement error 23505
+CREATE UNIQUE INDEX idx_cidade_u ON idx (cidade);
+
+# UNIQUE inline e de tabela.
+statement ok
+CREATE TABLE idx_u (a int4 UNIQUE, b text, c int4, CONSTRAINT idx_u_bc UNIQUE (b, c));
+
+statement ok
+INSERT INTO idx_u VALUES (1, 'x', 1);
+
+statement error 23505
+INSERT INTO idx_u VALUES (1, 'y', 2);
+
+statement error 23505
+INSERT INTO idx_u VALUES (2, 'x', 1);
+
+statement ok
+INSERT INTO idx_u VALUES (2, NULL, NULL), (NULL, NULL, NULL), (NULL, NULL, NULL);
+
+# UPDATE que faz a chave repetir outra linha: 23505.
+statement error 23505
+UPDATE idx_u SET a = 1 WHERE a = 2;
+
+# ADD CONSTRAINT UNIQUE sobre dados que já se repetem: 23505.
+statement ok
+CREATE TABLE idx_t (a int4);
+
+statement ok
+INSERT INTO idx_t VALUES (1), (1);
+
+statement error 23505
+ALTER TABLE idx_t ADD CONSTRAINT idx_t_a_u UNIQUE (a);
+
+# DROP INDEX: o nome some e a unicidade também.
+statement ok
+DROP INDEX idx_cidade;
+
+statement error 42704
+DROP INDEX idx_cidade;
+
+statement ok
+DROP INDEX IF EXISTS idx_cidade;
+
+statement ok
+DROP INDEX idx_email;
+
+statement ok
+INSERT INTO idx VALUES (8, 'a@x', 'Natal', 80);
+
+# DROP TABLE leva os índices: o nome volta a ficar livre.
+statement ok
+DROP TABLE idx;
+
+statement ok
+CREATE TABLE idx (id int4);
+
+statement ok
+CREATE UNIQUE INDEX idx_cc ON idx (id);
+
+statement ok
+DROP TABLE idx;
+
+statement ok
+DROP TABLE idx_u;
+
+statement ok
+DROP TABLE idx_t;
+
+# DELETE no meio: as posições das linhas seguintes mudam, e a unicidade continua valendo.
+statement ok
+CREATE TABLE idx_d (a int4 UNIQUE);
+
+statement ok
+INSERT INTO idx_d VALUES (1), (2), (3);
+
+statement ok
+DELETE FROM idx_d WHERE a = 2;
+
+statement error 23505
+INSERT INTO idx_d VALUES (3);
+
+statement ok
+INSERT INTO idx_d VALUES (2);
+
+statement ok
+DROP TABLE idx_d;

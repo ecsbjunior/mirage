@@ -58,7 +58,9 @@ fn escreve(stmt: &Statement) -> bool {
         | Statement::CreateSchema { .. }
         | Statement::DropSchema { .. }
         | Statement::DropTable { .. }
-        | Statement::AlterTable { .. } => true,
+        | Statement::AlterTable { .. }
+        | Statement::CreateIndex { .. }
+        | Statement::DropIndex { .. } => true,
         Statement::Returning { stmt, .. } => escreve(stmt),
         _ => false,
     }
@@ -147,11 +149,39 @@ fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<Quer
         Statement::CreateTable {
             name,
             columns,
+            uniques,
             if_not_exists,
         } => {
             check_duplicate_columns(&columns)?;
-            db.create_table(&name, columns, if_not_exists, session.search_path())?;
+            db.create_table(
+                &name,
+                columns,
+                &uniques,
+                if_not_exists,
+                session.search_path(),
+            )?;
             Ok(command("CREATE TABLE"))
+        }
+        Statement::CreateIndex {
+            name,
+            table,
+            columns,
+            unique,
+            if_not_exists,
+        } => {
+            db.create_index(
+                &table,
+                session.search_path(),
+                name,
+                &columns,
+                unique,
+                if_not_exists,
+            )?;
+            Ok(command("CREATE INDEX"))
+        }
+        Statement::DropIndex { names, if_exists } => {
+            db.drop_indexes(&names, session.search_path(), if_exists)?;
+            Ok(command("DROP INDEX"))
         }
         Statement::Insert {
             table,
@@ -330,14 +360,26 @@ fn insert(
     let mut built: Vec<Vec<Value>> = Vec::with_capacity(rows.len());
     // Chaves já aceitas neste mesmo comando, ainda fora do índice.
     let mut pendentes: HashSet<IndexKey> = HashSet::new();
+    // Chaves únicas já aceitas neste comando, uma coleção por índice único.
+    let mut pendentes_unicos: Vec<HashSet<Vec<IndexKey>>> =
+        vec![HashSet::new(); table.indexes().iter().filter(|i| i.unique).count()];
     let mut failure = None;
     for values in rows {
         match build_row(table, &targets, values, &mut serials) {
             Ok(row) => match check_primary_key(table, &pendentes, &row) {
-                Ok(key) => {
-                    pendentes.extend(key);
-                    built.push(row);
-                }
+                Ok(key) => match check_unique_indexes(table, &pendentes_unicos, &row) {
+                    Ok(chaves) => {
+                        pendentes.extend(key);
+                        for (set, chave) in pendentes_unicos.iter_mut().zip(chaves) {
+                            set.extend(chave);
+                        }
+                        built.push(row);
+                    }
+                    Err(e) => {
+                        failure = Some(e);
+                        break;
+                    }
+                },
                 Err(e) => {
                     failure = Some(e);
                     break;
@@ -417,6 +459,7 @@ fn update(
     // não está sendo atualizada, ou com outra linha atualizada para a mesma chave.
     let target = db.table(table_name, path)?;
     check_updated_keys(target, &novas)?;
+    check_updated_unique(target, &novas)?;
     let n = novas.len();
     let linhas = if retorno {
         novas.iter().map(|(_, row)| row.clone()).collect()
@@ -479,6 +522,51 @@ fn check_updated_keys(table: &Table, novas: &[(usize, Vec<Value>)]) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Índices únicos depois do UPDATE: a mesma regra da chave primária, aplicada a cada índice.
+fn check_updated_unique(table: &Table, novas: &[(usize, Vec<Value>)]) -> Result<()> {
+    let atualizadas: HashSet<usize> = novas.iter().map(|(p, _)| *p).collect();
+    for idx in table.indexes().iter().filter(|i| i.unique) {
+        let mut chaves = HashSet::new();
+        for (_, row) in novas {
+            let Some(key) = idx.key_of(row) else {
+                continue;
+            };
+            let ocupada_fora = idx.holds(&key).is_some_and(|q| !atualizadas.contains(&q));
+            if ocupada_fora || !chaves.insert(key) {
+                return Err(unique_violation(&idx.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unique_violation(nome: &str) -> Error {
+    Error::new(
+        sqlstate::UNIQUE_VIOLATION,
+        format!("duplicate key value violates unique constraint \"{nome}\""),
+    )
+}
+
+/// Chaves únicas da linha, uma por índice único (`None` quando a linha tem NULL). Falha se a
+/// chave já existe na tabela ou entre as linhas anteriores do mesmo comando (`pendentes`).
+fn check_unique_indexes(
+    table: &Table,
+    pendentes: &[HashSet<Vec<IndexKey>>],
+    row: &[Value],
+) -> Result<Vec<Option<Vec<IndexKey>>>> {
+    let mut chaves = Vec::with_capacity(pendentes.len());
+    for (idx, pend) in table.indexes().iter().filter(|i| i.unique).zip(pendentes) {
+        let chave = idx.key_of(row);
+        if let Some(k) = &chave
+            && (idx.holds(k).is_some() || pend.contains(k))
+        {
+            return Err(unique_violation(&idx.name));
+        }
+        chaves.push(chave);
+    }
+    Ok(chaves)
 }
 
 /// Checagem estática de DELETE: o WHERE precisa ser booleano.

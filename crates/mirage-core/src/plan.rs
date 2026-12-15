@@ -98,6 +98,13 @@ pub struct Select {
     pub offset: Option<Expr>,
 }
 
+/// Constraint `UNIQUE` pedida em `CREATE TABLE` ou `ALTER TABLE`. Sem nome, o nome é gerado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniqueSpec {
+    pub name: Option<String>,
+    pub columns: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
     CreateSchema {
@@ -130,7 +137,21 @@ pub enum Statement {
     CreateTable {
         name: TableName,
         columns: Vec<Column>,
+        uniques: Vec<UniqueSpec>,
         if_not_exists: bool,
+    },
+    /// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] [nome] ON tabela (colunas)`.
+    CreateIndex {
+        name: Option<String>,
+        table: TableName,
+        columns: Vec<String>,
+        unique: bool,
+        if_not_exists: bool,
+    },
+    /// `DROP INDEX [IF EXISTS] a, b`.
+    DropIndex {
+        names: Vec<String>,
+        if_exists: bool,
     },
     Insert {
         table: TableName,
@@ -182,7 +203,12 @@ impl Statement {
 /// Uma operação de `ALTER TABLE`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AlterOp {
-    AddColumn { column: Column, if_not_exists: bool },
+    AddColumn {
+        column: Column,
+        if_not_exists: bool,
+    },
+    /// `ADD CONSTRAINT [nome] UNIQUE (colunas)`.
+    AddUnique(UniqueSpec),
 }
 
 /// Metadado de uma coluna do resultado.

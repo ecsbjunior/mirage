@@ -2,7 +2,9 @@
 
 use mirage_core::catalog::{Column, TableName};
 use mirage_core::error::sqlstate;
-use mirage_core::plan::{AggFunc, AlterOp, Expr, OrderBy, Select, SelectItem, Statement};
+use mirage_core::plan::{
+    AggFunc, AlterOp, Expr, OrderBy, Select, SelectItem, Statement, UniqueSpec,
+};
 use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
 use sqlparser::ast::{
     self as ast, BinaryOperator, ColumnOption, GroupByExpr, LimitClause, ObjectNamePart,
@@ -71,6 +73,10 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
         } => {
             if purge || temporary || table.is_some() {
                 return unsupported("DROP com opções específicas de outro dialeto");
+            }
+            if object_type == ast::ObjectType::Index {
+                let names = names.iter().map(single_name).collect::<Result<Vec<_>>>()?;
+                return Ok(Statement::DropIndex { names, if_exists });
             }
             if object_type == ast::ObjectType::Table {
                 let names = names.iter().map(table_name).collect::<Result<Vec<_>>>()?;
@@ -165,6 +171,10 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 .iter()
                 .map(column_def)
                 .collect::<Result<Vec<_>>>()?;
+            let mut uniques = Vec::new();
+            for coluna in &ct.columns {
+                uniques.extend(column_uniques(coluna)?);
+            }
             // Uma chave por tabela: conta as de coluna (inline) e as de tabela.
             let table_name = table_name(&ct.name)?;
             let mut chaves = columns.iter().filter(|c| c.primary_key).count();
@@ -184,7 +194,11 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             }
             for constraint in &ct.constraints {
                 let ast::TableConstraint::PrimaryKey(pk) = constraint else {
-                    return unsupported("constraint de tabela (apenas PRIMARY KEY de uma coluna)");
+                    if let ast::TableConstraint::Unique(u) = constraint {
+                        uniques.push(unique_spec(u)?);
+                        continue;
+                    }
+                    return unsupported("constraint de tabela (só PRIMARY KEY e UNIQUE)");
                 };
                 let names = index_columns(&pk.columns)?;
                 let [name] = names.as_slice() else {
@@ -204,7 +218,42 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             Ok(Statement::CreateTable {
                 name: table_name,
                 columns,
+                uniques,
                 if_not_exists: ct.if_not_exists,
+            })
+        }
+        S::CreateIndex(ast::CreateIndex {
+            name,
+            table_name: tabela,
+            using,
+            columns,
+            unique,
+            concurrently,
+            if_not_exists,
+            include,
+            nulls_distinct,
+            with,
+            predicate,
+            index_options,
+            ..
+        }) => {
+            let metodo_padrao = matches!(using, None | Some(ast::IndexType::BTree));
+            if !metodo_padrao
+                || concurrently
+                || !include.is_empty()
+                || nulls_distinct.is_some()
+                || !with.is_empty()
+                || predicate.is_some()
+                || !index_options.is_empty()
+            {
+                return unsupported("CREATE INDEX com método, WHERE, INCLUDE ou opções avançadas");
+            }
+            Ok(Statement::CreateIndex {
+                name: name.as_ref().map(single_name).transpose()?,
+                table: table_name(&tabela)?,
+                columns: index_columns(&columns)?,
+                unique,
+                if_not_exists,
             })
         }
         S::Update(up) => {
@@ -650,6 +699,8 @@ fn column_def(c: &ast::ColumnDef) -> Result<Column> {
             ColumnOption::NotNull => col.not_null = true,
             ColumnOption::Null if !serial => col.not_null = false,
             ColumnOption::PrimaryKey(_) => mark_primary_key(&mut col),
+            // UNIQUE vira constraint à parte, em `column_uniques`.
+            ColumnOption::Unique(_) => {}
             ColumnOption::Default(e) => {
                 if serial {
                     return unsupported("DEFAULT em coluna serial");
@@ -688,7 +739,19 @@ fn alter_op(op: &ast::AlterTableOperation) -> Result<AlterOp> {
                 if_not_exists: *if_not_exists,
             })
         }
-        _ => unsupported("ALTER TABLE com operação que não é ADD COLUMN"),
+        O::AddConstraint {
+            constraint,
+            not_valid,
+        } => {
+            if *not_valid {
+                return unsupported("ADD CONSTRAINT NOT VALID");
+            }
+            match constraint {
+                ast::TableConstraint::Unique(u) => Ok(AlterOp::AddUnique(unique_spec(u)?)),
+                _ => unsupported("ADD CONSTRAINT que não é UNIQUE"),
+            }
+        }
+        _ => unsupported("ALTER TABLE com operação que não é ADD COLUMN nem ADD CONSTRAINT UNIQUE"),
     }
 }
 
@@ -700,11 +763,54 @@ fn mark_primary_key(col: &mut Column) {
 /// Nomes das colunas de uma chave. Só identificadores simples.
 fn index_columns(cols: &[ast::IndexColumn]) -> Result<Vec<String>> {
     cols.iter()
-        .map(|c| match &c.column.expr {
-            ast::Expr::Identifier(id) => Ok(ident_name(id)),
-            _ => unsupported("PRIMARY KEY sobre expressão"),
+        .map(|c| {
+            let opcoes = &c.column.options;
+            if matches!(opcoes.sort, Some(ast::OrderBySort::Desc)) || opcoes.nulls_first.is_some() {
+                return unsupported("DESC ou NULLS FIRST/LAST em coluna de chave ou índice");
+            }
+            match &c.column.expr {
+                ast::Expr::Identifier(id) => Ok(ident_name(id)),
+                _ => unsupported("chave ou índice sobre expressão"),
+            }
         })
         .collect()
+}
+
+/// Constraints UNIQUE declaradas numa coluna (`c int UNIQUE`).
+fn column_uniques(c: &ast::ColumnDef) -> Result<Vec<UniqueSpec>> {
+    let mut out = Vec::new();
+    for opt in &c.options {
+        if let ColumnOption::Unique(u) = &opt.option {
+            let mut spec = unique_spec(u)?;
+            if spec.columns.is_empty() {
+                spec.columns.push(ident_name(&c.name));
+            }
+            out.push(spec);
+        }
+    }
+    Ok(out)
+}
+
+/// UNIQUE de tabela ou de coluna. Só o básico: sem método, INCLUDE, NULLS NOT DISTINCT
+/// ou DEFERRABLE.
+fn unique_spec(u: &ast::UniqueConstraint) -> Result<UniqueSpec> {
+    if u.index_type.is_some()
+        || !u.include.is_empty()
+        || !u.index_options.is_empty()
+        || u.characteristics.is_some()
+        || !matches!(u.nulls_distinct, ast::NullsDistinctOption::None)
+    {
+        return unsupported("UNIQUE com método, INCLUDE, NULLS ou DEFERRABLE");
+    }
+    let columns = if u.columns.is_empty() {
+        Vec::new()
+    } else {
+        index_columns(&u.columns)?
+    };
+    Ok(UniqueSpec {
+        name: u.name.as_ref().map(ident_name),
+        columns,
+    })
 }
 
 /// `DEFAULT` só aceita constante: a expressão precisa virar literal.

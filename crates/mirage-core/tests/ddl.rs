@@ -9,6 +9,7 @@ fn criar(db: &mut Database, s: &mut Session, nome: &str) {
         Statement::CreateTable {
             name: TableName::unqualified(nome),
             columns: vec![Column::new("id", DataType::Int4, true)],
+            uniques: Vec::new(),
             if_not_exists: false,
         },
     )

@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, PkIndex};
-use crate::plan::AlterOp;
+use crate::plan::{AlterOp, UniqueSpec};
 use crate::types::{DataType, Value};
 
 /// Nome de tabela, opcionalmente qualificado por schema. Já normalizado pelo chamador.
@@ -73,6 +73,33 @@ pub struct Table {
     rows: Vec<Vec<Value>>,
     /// Índice da chave primária, quando a tabela tem uma. Aponta para posições em `rows`.
     pk: Option<PkIndex>,
+    /// Índices secundários, incluindo os que impõem UNIQUE.
+    indexes: Vec<Index>,
+}
+
+/// Índice secundário. Só os únicos guardam chaves e impõem a unicidade; os demais são apenas
+/// catalogados e ainda não aceleram consultas.
+#[derive(Debug, Clone)]
+pub struct Index {
+    pub name: String,
+    pub cols: Vec<usize>,
+    pub unique: bool,
+    keys: HashMap<Vec<IndexKey>, usize>,
+}
+
+impl Index {
+    /// Chave da linha nestas colunas. `None` quando alguma coluna é NULL: NULL não repete.
+    pub(crate) fn key_of(&self, row: &[Value]) -> Option<Vec<IndexKey>> {
+        self.cols
+            .iter()
+            .map(|&c| IndexKey::stored(&row[c]))
+            .collect()
+    }
+
+    /// Posição da linha com esta chave, se existir.
+    pub(crate) fn holds(&self, key: &[IndexKey]) -> Option<usize> {
+        self.keys.get(key).copied()
+    }
 }
 
 impl Table {
@@ -83,7 +110,16 @@ impl Table {
             columns,
             rows: Vec::new(),
             pk,
+            indexes: Vec::new(),
         }
+    }
+
+    pub fn indexes(&self) -> &[Index] {
+        &self.indexes
+    }
+
+    pub(crate) fn add_index(&mut self, idx: Index) {
+        self.indexes.push(idx);
     }
 
     pub fn column_index(&self, name: &str) -> Option<usize> {
@@ -120,6 +156,11 @@ impl Table {
             {
                 pk.insert(key, self.rows.len());
             }
+            for idx in self.indexes.iter_mut().filter(|i| i.unique) {
+                if let Some(key) = idx.key_of(&row) {
+                    idx.keys.insert(key, self.rows.len());
+                }
+            }
             self.rows.push(row);
         }
     }
@@ -127,6 +168,24 @@ impl Table {
     /// Troca as linhas nas posições dadas. Só mexe no índice das chaves que mudaram: primeiro
     /// tira todas as antigas, depois põe as novas, para que uma troca de chaves não colida.
     pub(crate) fn replace(&mut self, novas: Vec<(usize, Vec<Value>)>) {
+        for idx in self.indexes.iter_mut().filter(|i| i.unique) {
+            let mut entrar = Vec::new();
+            for (p, row) in &novas {
+                let antiga = idx.key_of(&self.rows[*p]);
+                let nova = idx.key_of(row);
+                if antiga != nova {
+                    if let Some(key) = antiga {
+                        idx.keys.remove(&key);
+                    }
+                    if let Some(key) = nova {
+                        entrar.push((key, *p));
+                    }
+                }
+            }
+            for (key, p) in entrar {
+                idx.keys.insert(key, p);
+            }
+        }
         if let Some(pk) = &mut self.pk {
             let mut entrar = Vec::new();
             for (p, row) in &novas {
@@ -156,6 +215,16 @@ impl Table {
         let mut removidas = posicoes.to_vec();
         removidas.sort_unstable();
         removidas.dedup();
+        for idx in self.indexes.iter_mut().filter(|i| i.unique) {
+            for &p in &removidas {
+                if let Some(key) = idx.key_of(&self.rows[p]) {
+                    idx.keys.remove(&key);
+                }
+            }
+            for pos in idx.keys.values_mut() {
+                *pos -= removidas.partition_point(|&r| r < *pos);
+            }
+        }
         if let Some(pk) = &mut self.pk {
             for &p in &removidas {
                 if let Some(key) = IndexKey::stored(&self.rows[p][pk.col]) {
@@ -278,9 +347,13 @@ impl Database {
         ops: Vec<AlterOp>,
     ) -> Result<()> {
         let (schema, table) = self.locate(name, search_path)?;
+        let mut ocupados = nomes_do_schema(&self.schemas[&schema]);
         let mut tabela = self.schemas[&schema].tables[&table].clone();
         for op in ops {
             match op {
+                AlterOp::AddUnique(spec) => {
+                    adicionar_uniques(&mut tabela, &mut ocupados, std::slice::from_ref(&spec))?;
+                }
                 AlterOp::AddColumn {
                     column,
                     if_not_exists,
@@ -360,6 +433,7 @@ impl Database {
         &mut self,
         name: &TableName,
         columns: Vec<Column>,
+        uniques: &[UniqueSpec],
         if_not_exists: bool,
         search_path: &[String],
     ) -> Result<()> {
@@ -402,9 +476,91 @@ impl Database {
                 ))
             };
         }
-        schema
-            .tables
-            .insert(name.name.clone(), Table::new(name.name.clone(), columns));
+        if nomes_do_schema(schema).contains(&name.name) {
+            return Err(relacao_existe(&name.name));
+        }
+        let mut tabela = Table::new(name.name.clone(), columns);
+        let mut ocupados = nomes_do_schema(schema);
+        ocupados.insert(name.name.clone());
+        adicionar_uniques(&mut tabela, &mut ocupados, uniques)?;
+        schema.tables.insert(name.name.clone(), tabela);
+        Ok(())
+    }
+
+    /// `CREATE [UNIQUE] INDEX`. Sem nome, o nome vem do padrão do Postgres (`tabela_colunas_idx`).
+    pub fn create_index(
+        &mut self,
+        table: &TableName,
+        search_path: &[String],
+        name: Option<String>,
+        columns: &[String],
+        unique: bool,
+        if_not_exists: bool,
+    ) -> Result<()> {
+        let (schema, tname) = self.locate(table, search_path)?;
+        let sc = &self.schemas[&schema];
+        let tabela = &sc.tables[&tname];
+        let cols = colunas_do_indice(tabela, columns)?;
+        let ocupados = nomes_do_schema(sc);
+        let nome = match name {
+            Some(n) if ocupados.contains(&n) => {
+                return if if_not_exists {
+                    Ok(())
+                } else {
+                    Err(relacao_existe(&n))
+                };
+            }
+            Some(n) => n,
+            None => nome_livre(&format!("{tname}_{}_idx", columns.join("_")), &ocupados),
+        };
+        let idx = construir_indice(tabela, nome, cols, unique)?;
+        self.schemas
+            .get_mut(&schema)
+            .and_then(|sc| sc.tables.get_mut(&tname))
+            .expect("tabela localizada")
+            .add_index(idx);
+        Ok(())
+    }
+
+    /// `DROP INDEX [IF EXISTS]`: procura pelo nome nos schemas do `search_path`. Confere tudo
+    /// antes de remover, como `drop_tables`.
+    pub fn drop_indexes(
+        &mut self,
+        names: &[String],
+        search_path: &[String],
+        if_exists: bool,
+    ) -> Result<()> {
+        let mut alvos = Vec::new();
+        for nome in names {
+            let achado = search_path
+                .iter()
+                .filter_map(|s| self.schemas.get(s).map(|sc| (s, sc)))
+                .find_map(|(s, sc)| {
+                    sc.tables
+                        .iter()
+                        .find(|(_, t)| t.indexes.iter().any(|i| &i.name == nome))
+                        .map(|(tn, _)| (s.clone(), tn.clone()))
+                });
+            match achado {
+                Some((s, t)) => alvos.push((s, t, nome.clone())),
+                None if if_exists => {}
+                None => {
+                    return Err(Error::new(
+                        sqlstate::UNDEFINED_OBJECT,
+                        format!("index \"{nome}\" does not exist"),
+                    ));
+                }
+            }
+        }
+        for (s, t, nome) in alvos {
+            if let Some(tabela) = self
+                .schemas
+                .get_mut(&s)
+                .and_then(|sc| sc.tables.get_mut(&t))
+            {
+                tabela.indexes.retain(|i| i.name != nome);
+            }
+        }
         Ok(())
     }
 
@@ -462,6 +618,95 @@ impl Default for Database {
     }
 }
 
+fn relacao_existe(nome: &str) -> Error {
+    Error::new(
+        sqlstate::DUPLICATE_TABLE,
+        format!("relation \"{nome}\" already exists"),
+    )
+}
+
+/// Nomes de tabelas e de índices do schema: eles dividem o mesmo espaço de nomes.
+fn nomes_do_schema(schema: &Schema) -> HashSet<String> {
+    let mut nomes = HashSet::new();
+    for (nome, tabela) in &schema.tables {
+        nomes.insert(nome.clone());
+        nomes.extend(tabela.indexes.iter().map(|i| i.name.clone()));
+    }
+    nomes
+}
+
+/// `base`, ou `base1`, `base2`... quando `base` já está ocupado.
+fn nome_livre(base: &str, ocupados: &HashSet<String>) -> String {
+    if !ocupados.contains(base) {
+        return base.to_owned();
+    }
+    (1..)
+        .map(|n| format!("{base}{n}"))
+        .find(|c| !ocupados.contains(c))
+        .expect("sempre há um nome livre")
+}
+
+fn colunas_do_indice(tabela: &Table, nomes: &[String]) -> Result<Vec<usize>> {
+    nomes
+        .iter()
+        .map(|n| {
+            tabela.column_index(n).ok_or_else(|| {
+                Error::new(
+                    sqlstate::UNDEFINED_COLUMN,
+                    format!("column \"{n}\" does not exist"),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Constrói um índice sobre uma tabela já existente. Com `unique`, confere as linhas atuais.
+fn construir_indice(tabela: &Table, nome: String, cols: Vec<usize>, unique: bool) -> Result<Index> {
+    let mut idx = Index {
+        name: nome,
+        cols,
+        unique,
+        keys: HashMap::new(),
+    };
+    if unique {
+        for (p, row) in tabela.rows.iter().enumerate() {
+            if let Some(key) = idx.key_of(row) {
+                if idx.keys.contains_key(&key) {
+                    return Err(Error::new(
+                        sqlstate::UNIQUE_VIOLATION,
+                        format!("could not create unique index \"{}\"", idx.name),
+                    ));
+                }
+                idx.keys.insert(key, p);
+            }
+        }
+    }
+    Ok(idx)
+}
+
+/// Constraints UNIQUE de uma tabela. Sem nome, o nome é `tabela_colunas_key`, como no Postgres.
+fn adicionar_uniques(
+    tabela: &mut Table,
+    ocupados: &mut HashSet<String>,
+    specs: &[UniqueSpec],
+) -> Result<()> {
+    for spec in specs {
+        let cols = colunas_do_indice(tabela, &spec.columns)?;
+        let nome = match &spec.name {
+            Some(n) if ocupados.contains(n) => return Err(relacao_existe(n)),
+            Some(n) => n.clone(),
+            None => nome_livre(
+                &format!("{}_{}_key", tabela.name, spec.columns.join("_")),
+                ocupados,
+            ),
+        };
+        let idx = construir_indice(tabela, nome.clone(), cols, true)?;
+        tabela.add_index(idx);
+        ocupados.insert(nome);
+    }
+    Ok(())
+}
+
 fn schema_missing(name: &str) -> Error {
     Error::new(
         sqlstate::INVALID_SCHEMA_NAME,
@@ -494,6 +739,7 @@ mod tests {
         db.create_table(
             &TableName::unqualified("t"),
             cols,
+            &[],
             false,
             &["public".into()],
         )
@@ -531,6 +777,7 @@ mod tests {
         db.create_table(
             &TableName::unqualified("t"),
             cols,
+            &[],
             false,
             &["public".into()],
         )
@@ -562,6 +809,7 @@ mod tests {
         db.create_table(
             &TableName::unqualified("t"),
             cols,
+            &[],
             false,
             &["public".into()],
         )

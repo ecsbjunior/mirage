@@ -15,6 +15,7 @@ fn usuarios() -> Statement {
             col("nome", DataType::Text, false),
             col("ativo", DataType::Bool, false),
         ],
+        uniques: Vec::new(),
         if_not_exists: false,
     }
 }
@@ -185,6 +186,7 @@ fn create_table_duplicado_gera_42p07_e_if_not_exists_ignora() {
     let ok = Statement::CreateTable {
         name: TableName::unqualified("usuarios"),
         columns: vec![],
+        uniques: Vec::new(),
         if_not_exists: true,
     };
     assert!(execute(&mut db, &mut s, ok).is_ok());
@@ -465,6 +467,7 @@ fn tabela_com_chave(nome: &str, pk: Column, outras: Vec<Column>) -> Statement {
     Statement::CreateTable {
         name: TableName::unqualified(nome),
         columns,
+        uniques: Vec::new(),
         if_not_exists: false,
     }
 }
@@ -633,6 +636,7 @@ fn tabelas_com_e_sem_chave() -> (Database, Session) {
     let com = Statement::CreateTable {
         name: TableName::unqualified("com"),
         columns: vec![chave_int4(), col("nome", DataType::Text, false)],
+        uniques: Vec::new(),
         if_not_exists: false,
     };
     let sem = Statement::CreateTable {
@@ -641,6 +645,7 @@ fn tabelas_com_e_sem_chave() -> (Database, Session) {
             col("id", DataType::Int4, false),
             col("nome", DataType::Text, false),
         ],
+        uniques: Vec::new(),
         if_not_exists: false,
     };
     execute(&mut db, &mut s, com).unwrap();
