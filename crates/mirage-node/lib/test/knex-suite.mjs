@@ -103,13 +103,38 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       );
     });
 
-    test('knex.transaction rejeita com 0A000 (transações não existem no MVP)', async () => {
+    test('knex.transaction: commit persiste e a linha some depois do teste', async () => {
+      await knex.transaction(async (trx) => {
+        await trx('usuarios').insert({ id: 10, nome: 'Tx', ativo: true });
+        // Dentro da transação a própria escrita é visível.
+        assert.equal((await trx('usuarios').where('id', 10)).length, 1);
+      });
+      assert.equal((await knex('usuarios').where('id', 10)).length, 1);
+      // Limpa a linha para não mudar o estado final dos testes seguintes.
+      await knex('usuarios').where('id', 10).del();
+    });
+
+    test('knex.transaction: erro no callback faz rollback e repassa o erro', async () => {
       await assert.rejects(
         knex.transaction(async (trx) => {
-          await trx('usuarios').insert({ id: 10, nome: 'Tx', ativo: true });
+          await trx('usuarios').insert({ id: 11, nome: 'Desfeita', ativo: true });
+          throw new Error('cancelar');
         }),
-        (err) => err.code === '0A000',
+        (err) => err.message === 'cancelar',
       );
+      assert.equal((await knex('usuarios').where('id', 11)).length, 0);
+    });
+
+    test('knex.transaction: erro SQL dentro da transação aborta e faz rollback', async () => {
+      await assert.rejects(
+        knex.transaction(async (trx) => {
+          await trx('usuarios').insert({ id: 12, nome: 'Aborta', ativo: true });
+          // usuarios não tem chave: o erro vem de um valor que não é int4.
+          await trx('usuarios').insert({ id: 'abc', nome: 'inválido', ativo: true });
+        }),
+        (err) => err.code === '22P02',
+      );
+      assert.equal((await knex('usuarios').where('id', 12)).length, 0);
     });
 
     test('insert e update com returning devolvem as linhas afetadas', async () => {
