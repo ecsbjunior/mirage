@@ -94,6 +94,18 @@ pub enum Statement {
         rows: Vec<Vec<Expr>>,
     },
     Select(Select),
+    /// `UPDATE t SET c = expr [, ...] [WHERE ...]`. Os valores de SET são avaliados sobre a linha antiga.
+    Update {
+        table: TableName,
+        /// Pares (coluna, valor), na ordem do SQL.
+        assignments: Vec<(String, Expr)>,
+        filter: Option<Expr>,
+    },
+    /// `DELETE FROM t [WHERE ...]`.
+    Delete {
+        table: TableName,
+        filter: Option<Expr>,
+    },
 }
 
 /// Metadado de uma coluna do resultado.
@@ -141,6 +153,21 @@ pub(crate) fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Exp
                 }
             }
         }
+        Statement::Update {
+            assignments,
+            filter,
+            ..
+        } => {
+            for (_, e) in assignments {
+                f(e);
+            }
+            if let Some(e) = filter {
+                f(e);
+            }
+        }
+        Statement::Delete {
+            filter: Some(e), ..
+        } => f(e),
         _ => {}
     }
 }

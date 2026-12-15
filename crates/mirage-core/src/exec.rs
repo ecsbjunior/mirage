@@ -67,6 +67,11 @@ pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Res
             Ok(command(&format!("INSERT 0 {n}")))
         }
         Statement::Select(select) => select_rows(db, session, &select),
+        // Execução entra nas próximas etapas; até lá, o comando é recusado como antes.
+        Statement::Update { .. } | Statement::Delete { .. } => Err(Error::new(
+            sqlstate::FEATURE_NOT_SUPPORTED,
+            "feature not supported: UPDATE/DELETE not executed yet",
+        )),
     }
 }
 

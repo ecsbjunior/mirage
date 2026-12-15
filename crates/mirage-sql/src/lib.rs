@@ -178,6 +178,64 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 if_not_exists: ct.if_not_exists,
             })
         }
+        S::Update(up) => {
+            if up.from.is_some()
+                || up.returning.is_some()
+                || up.output.is_some()
+                || up.or.is_some()
+                || up.on_cluster.is_some()
+                || !up.order_by.is_empty()
+                || up.limit.is_some()
+                || up.settings.is_some()
+            {
+                return unsupported("UPDATE com FROM, RETURNING, LIMIT ou ORDER BY");
+            }
+            let table = single_table(&up.table)?;
+            let mut assignments: Vec<(String, Expr)> = Vec::with_capacity(up.assignments.len());
+            for a in &up.assignments {
+                let ast::AssignmentTarget::ColumnName(name) = &a.target else {
+                    return unsupported("SET com lista de colunas entre parênteses");
+                };
+                let col = single_name(name)?;
+                if assignments.iter().any(|(c, _)| c == &col) {
+                    return Err(Error::new(
+                        sqlstate::SYNTAX_ERROR,
+                        format!("multiple assignments to same column \"{col}\""),
+                    ));
+                }
+                assignments.push((col, insert_value(&a.value)?));
+            }
+            Ok(Statement::Update {
+                table,
+                assignments,
+                filter: up.selection.as_ref().map(expr).transpose()?,
+            })
+        }
+        S::Delete(del) => {
+            if !del.tables.is_empty()
+                || del.using.is_some()
+                || del.returning.is_some()
+                || del.output.is_some()
+                || del.limit.is_some()
+                || !del.order_by.is_empty()
+                || del.settings.is_some()
+            {
+                return unsupported("DELETE com USING, RETURNING, LIMIT ou ORDER BY");
+            }
+            let tables = match &del.from {
+                ast::FromTable::WithFromKeyword(tables) => tables,
+                ast::FromTable::WithoutKeyword(_) => {
+                    return unsupported("DELETE sem a palavra FROM");
+                }
+            };
+            let [only] = tables.as_slice() else {
+                return unsupported("DELETE de mais de uma tabela");
+            };
+            Ok(Statement::Delete {
+                table: single_table(only)?,
+                filter: del.selection.as_ref().map(expr).transpose()?,
+            })
+        }
         S::Insert(ins) => {
             if ins.returning.is_some() || ins.on.is_some() || ins.or.is_some() || ins.replace_into {
                 return unsupported("INSERT com RETURNING ou ON CONFLICT");
@@ -594,6 +652,23 @@ fn single_name(name: &ast::ObjectName) -> Result<String> {
     match name.0.as_slice() {
         [ObjectNamePart::Identifier(id)] => Ok(ident_name(id)),
         _ => unsupported("nome qualificado onde se esperava um nome simples"),
+    }
+}
+
+/// Tabela simples de um `FROM` ou de um `UPDATE`: sem alias, sem JOIN e sem hints.
+fn single_table(t: &ast::TableWithJoins) -> Result<TableName> {
+    if !t.joins.is_empty() {
+        return unsupported("JOIN em UPDATE ou DELETE");
+    }
+    match &t.relation {
+        ast::TableFactor::Table {
+            name,
+            alias: None,
+            args: None,
+            with_hints,
+            ..
+        } if with_hints.is_empty() => table_name(name),
+        _ => unsupported("UPDATE ou DELETE com alias, função ou hints"),
     }
 }
 
