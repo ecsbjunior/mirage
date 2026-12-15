@@ -33,6 +33,22 @@ jobs:
       - run: npm test
         working-directory: crates/mirage-node
 
+  wire:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build -p mirage-pgwire
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/mirage-node/package-lock.json
+      - run: npm ci
+        working-directory: crates/mirage-node
+      - run: npm run test:wire
+        working-directory: crates/mirage-node
+
   fidelity:
     runs-on: ubuntu-latest
     services:
