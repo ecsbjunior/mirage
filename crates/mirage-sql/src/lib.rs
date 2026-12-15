@@ -2,7 +2,7 @@
 
 use mirage_core::catalog::{Column, TableName};
 use mirage_core::error::sqlstate;
-use mirage_core::plan::{AggFunc, Expr, OrderBy, Select, SelectItem, Statement};
+use mirage_core::plan::{AggFunc, AlterOp, Expr, OrderBy, Select, SelectItem, Statement};
 use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
 use sqlparser::ast::{
     self as ast, BinaryOperator, ColumnOption, GroupByExpr, LimitClause, ObjectNamePart,
@@ -72,8 +72,12 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             if purge || temporary || table.is_some() {
                 return unsupported("DROP com opções específicas de outro dialeto");
             }
+            if object_type == ast::ObjectType::Table {
+                let names = names.iter().map(table_name).collect::<Result<Vec<_>>>()?;
+                return Ok(Statement::DropTable { names, if_exists });
+            }
             if object_type != ast::ObjectType::Schema {
-                return unsupported("DROP de objetos que não são schema");
+                return unsupported("DROP de objetos que não são schema nem tabela");
             }
             let [name] = names.as_slice() else {
                 return unsupported("DROP SCHEMA de vários schemas");
@@ -83,6 +87,31 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 if_exists,
                 cascade,
             })
+        }
+        S::AlterTable(ast::AlterTable {
+            name,
+            if_exists,
+            only,
+            operations,
+            location,
+            on_cluster,
+            table_type,
+            end_token: _,
+        }) => {
+            if if_exists
+                || only
+                || location.is_some()
+                || on_cluster.is_some()
+                || table_type.is_some()
+            {
+                return unsupported("ALTER TABLE com IF EXISTS, ONLY ou opções de outro dialeto");
+            }
+            let table = table_name(&name)?;
+            let ops = operations
+                .iter()
+                .map(alter_op)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Statement::AlterTable { table, ops })
         }
         S::Set(ast::Set::SingleAssignment {
             scope: None,
@@ -635,6 +664,32 @@ fn column_def(c: &ast::ColumnDef) -> Result<Column> {
         }
     }
     Ok(col)
+}
+
+/// Uma operação de `ALTER TABLE`. Só `ADD COLUMN` por enquanto.
+fn alter_op(op: &ast::AlterTableOperation) -> Result<AlterOp> {
+    use ast::AlterTableOperation as O;
+    match op {
+        O::AddColumn {
+            if_not_exists,
+            column_def: coluna,
+            column_position,
+            ..
+        } => {
+            if column_position.is_some() {
+                return unsupported("ADD COLUMN com posição (FIRST ou AFTER)");
+            }
+            let column = column_def(coluna)?;
+            if column.serial_next.is_some() {
+                return unsupported("ADD COLUMN de coluna serial");
+            }
+            Ok(AlterOp::AddColumn {
+                column,
+                if_not_exists: *if_not_exists,
+            })
+        }
+        _ => unsupported("ALTER TABLE com operação que não é ADD COLUMN"),
+    }
 }
 
 fn mark_primary_key(col: &mut Column) {

@@ -57,7 +57,8 @@ fn escreve(stmt: &Statement) -> bool {
         | Statement::CreateTable { .. }
         | Statement::CreateSchema { .. }
         | Statement::DropSchema { .. }
-        | Statement::DropTable { .. } => true,
+        | Statement::DropTable { .. }
+        | Statement::AlterTable { .. } => true,
         Statement::Returning { stmt, .. } => escreve(stmt),
         _ => false,
     }
@@ -130,6 +131,10 @@ fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<Quer
         } => {
             db.drop_schema(&name, if_exists, cascade)?;
             Ok(command("DROP SCHEMA"))
+        }
+        Statement::AlterTable { table, ops } => {
+            db.alter_table(&table, session.search_path(), ops)?;
+            Ok(command("ALTER TABLE"))
         }
         Statement::DropTable { names, if_exists } => {
             db.drop_tables(&names, session.search_path(), if_exists)?;

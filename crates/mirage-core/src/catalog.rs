@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, PkIndex};
+use crate::plan::AlterOp;
 use crate::types::{DataType, Value};
 
 /// Nome de tabela, opcionalmente qualificado por schema. Já normalizado pelo chamador.
@@ -87,6 +88,14 @@ impl Table {
 
     pub fn column_index(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|c| c.name == name)
+    }
+
+    /// Acrescenta uma coluna no fim. As linhas existentes recebem `preenchimento`.
+    pub(crate) fn add_column(&mut self, column: Column, preenchimento: Value) {
+        self.columns.push(column);
+        for row in &mut self.rows {
+            row.push(preenchimento.clone());
+        }
     }
 
     pub fn rows(&self) -> &[Vec<Value>] {
@@ -258,6 +267,73 @@ impl Database {
                 sc.tables.remove(&table);
             }
         }
+        Ok(())
+    }
+
+    /// Aplica as operações de `ALTER TABLE` numa cópia da tabela. Se alguma falhar, nada muda.
+    pub fn alter_table(
+        &mut self,
+        name: &TableName,
+        search_path: &[String],
+        ops: Vec<AlterOp>,
+    ) -> Result<()> {
+        let (schema, table) = self.locate(name, search_path)?;
+        let mut tabela = self.schemas[&schema].tables[&table].clone();
+        for op in ops {
+            match op {
+                AlterOp::AddColumn {
+                    column,
+                    if_not_exists,
+                } => {
+                    if tabela.column_index(&column.name).is_some() {
+                        if if_not_exists {
+                            continue;
+                        }
+                        return Err(Error::new(
+                            sqlstate::DUPLICATE_COLUMN,
+                            format!(
+                                "column \"{}\" of relation \"{}\" already exists",
+                                column.name,
+                                name.display()
+                            ),
+                        ));
+                    }
+                    if column.primary_key {
+                        return Err(if tabela.pk_column().is_some() {
+                            Error::new(
+                                sqlstate::INVALID_TABLE_DEFINITION,
+                                format!(
+                                    "multiple primary keys for table \"{}\" are not allowed",
+                                    name.display()
+                                ),
+                            )
+                        } else {
+                            Error::new(
+                                sqlstate::FEATURE_NOT_SUPPORTED,
+                                "ADD COLUMN com PRIMARY KEY ainda não é suportado",
+                            )
+                        });
+                    }
+                    let preenchimento = column.default.clone().unwrap_or(Value::Null);
+                    if column.not_null && preenchimento.is_null() && !tabela.rows().is_empty() {
+                        return Err(Error::new(
+                            sqlstate::NOT_NULL_VIOLATION,
+                            format!(
+                                "column \"{}\" of relation \"{}\" contains null values",
+                                column.name,
+                                name.display()
+                            ),
+                        ));
+                    }
+                    tabela.add_column(column, preenchimento);
+                }
+            }
+        }
+        self.schemas
+            .get_mut(&schema)
+            .expect("schema localizado")
+            .tables
+            .insert(table, tabela);
         Ok(())
     }
 

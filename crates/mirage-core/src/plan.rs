@@ -109,6 +109,11 @@ pub enum Statement {
         if_exists: bool,
         cascade: bool,
     },
+    /// `ALTER TABLE t op, op`: as operações valem juntas (tudo ou nada).
+    AlterTable {
+        table: TableName,
+        ops: Vec<AlterOp>,
+    },
     /// `DROP TABLE [IF EXISTS] a, b`. Nenhuma tabela sai se alguma não existir (sem IF EXISTS).
     DropTable {
         names: Vec<TableName>,
@@ -172,6 +177,12 @@ impl Statement {
             _ => None,
         }
     }
+}
+
+/// Uma operação de `ALTER TABLE`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AlterOp {
+    AddColumn { column: Column, if_not_exists: bool },
 }
 
 /// Metadado de uma coluna do resultado.

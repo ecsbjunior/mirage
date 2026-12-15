@@ -1,0 +1,92 @@
+# ALTER TABLE ... ADD COLUMN: default constante, NULL, IF NOT EXISTS e erros.
+
+statement ok
+CREATE TABLE alt (id int4 PRIMARY KEY);
+
+statement ok
+INSERT INTO alt VALUES (1), (2);
+
+# Coluna sem DEFAULT: as linhas existentes recebem NULL.
+statement ok
+ALTER TABLE alt ADD COLUMN nome text;
+
+query I
+SELECT id FROM alt WHERE nome IS NULL ORDER BY id
+----
+1
+2
+
+# DEFAULT constante vale para as linhas existentes e para as novas.
+statement ok
+ALTER TABLE alt ADD COLUMN nota int4 DEFAULT 5;
+
+statement ok
+INSERT INTO alt (id) VALUES (3);
+
+query I
+SELECT nota FROM alt ORDER BY id
+----
+5
+5
+5
+
+# Várias operações numa instrução só.
+statement ok
+ALTER TABLE alt ADD COLUMN ativo boolean DEFAULT true, ADD COLUMN extra text;
+
+query I
+SELECT id FROM alt WHERE ativo ORDER BY id
+----
+1
+2
+3
+
+# IF NOT EXISTS ignora coluna que já existe.
+statement ok
+ALTER TABLE alt ADD COLUMN IF NOT EXISTS nome text;
+
+# Sem IF NOT EXISTS, coluna repetida dá 42701.
+statement error 42701
+ALTER TABLE alt ADD COLUMN nome text;
+
+# A instrução é atômica: a coluna nova que viria antes da repetida não entra.
+statement error 42701
+ALTER TABLE alt ADD COLUMN novo int4, ADD COLUMN nome text;
+
+statement error 42703
+SELECT novo FROM alt;
+
+# NOT NULL sem DEFAULT em tabela com linhas dá 23502.
+statement error 23502
+ALTER TABLE alt ADD COLUMN obrigatorio int4 NOT NULL;
+
+# NOT NULL com DEFAULT é aceito: as linhas recebem o valor.
+statement ok
+ALTER TABLE alt ADD COLUMN obrigatorio2 int4 NOT NULL DEFAULT 0;
+
+query I
+SELECT obrigatorio2 FROM alt ORDER BY id
+----
+0
+0
+0
+
+# Tabela vazia aceita NOT NULL sem DEFAULT.
+statement ok
+CREATE TABLE alt_vazia (id int4);
+
+statement ok
+ALTER TABLE alt_vazia ADD COLUMN obrigatorio int4 NOT NULL;
+
+# Tabela inexistente dá 42P01.
+statement error 42P01
+ALTER TABLE nao_existe ADD COLUMN a int4;
+
+# Chave primária em tabela que já tem uma dá 42P16.
+statement error 42P16
+ALTER TABLE alt ADD COLUMN outra int4 PRIMARY KEY;
+
+# skip: postgres
+# Chave primária nova ainda não é suportada.
+statement error 0A000
+ALTER TABLE alt_vazia ADD COLUMN pk int4 PRIMARY KEY;
