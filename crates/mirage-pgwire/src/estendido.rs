@@ -156,7 +156,7 @@ fn sample_values(types: &[DataType]) -> Vec<Value> {
 }
 
 /// Decodifica o parâmetro `idx` do Bind pelo tipo que o servidor fixou.
-/// Texto ou binário vem do formato do Bind; falha vira `22P03`.
+/// O formato (texto ou binário) vem do Bind.
 fn decode_param(portal: &Portal<Stmt>, idx: usize, ty: DataType) -> PgWireResult<Value> {
     let pg = pg_type(ty).0;
     let decoded = match ty {
@@ -176,10 +176,16 @@ fn decode_param(portal: &Portal<Stmt>, idx: usize, ty: DataType) -> PgWireResult
             .parameter::<bool>(idx, &pg)
             .map(|v| v.map_or(Value::Null, Value::Bool)),
     };
+    // Como no Postgres: texto inválido é 22P02; binário com tamanho ou formato errado é 22P03.
+    let code = if portal.parameter_format.is_binary(idx) {
+        "22P03"
+    } else {
+        "22P02"
+    };
     decoded.map_err(|e| {
         PgWireError::UserError(Box::new(ErrorInfo::new(
             "ERROR".to_owned(),
-            "22P03".to_owned(),
+            code.to_owned(),
             format!("parâmetro ${} inválido: {e}", idx + 1),
         )))
     })
