@@ -275,3 +275,18 @@ Cada etapa é um commit (Conventional Commits em inglês) e só começa quando a
 - Adaptadores para outros clientes (TypeORM, Sequelize, Prisma, Drizzle). O shim pode crescer para um substituto do `pg` mais tarde (ADR 0003, alternativa 2).
 - `connectionPool` (pool externo do usuário) com `createKnex`.
 - `connection.database` e `application_name` aplicados à sessão (item em aberto do ADR 0003).
+
+## Status
+
+| Etapa | Situação | Commit |
+|---|---|---|
+| 1. `m.session()` | concluída | `b5da3eb` |
+| 2. Shim `lib/knex.js` | concluída | `f080c5d` |
+| 3. Empacotamento (`binding.js`) | concluída | `5e0ca46` |
+| 4. `createKnex` | concluída | `ee86566` |
+| 5. Suíte compartilhada | concluída | `ecb774e` |
+| 6. Versão fixa e contrato | concluída | `75cdec5` |
+| 7. Documentação | concluída | ver o commit de docs |
+
+Pendências conhecidas, fora das etapas: medir `setImmediate` contra `process.nextTick`; `connection.database` e `application_name` no `createKnex` (ver ADR 0003, "Fora destas decisões").
+

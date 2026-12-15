@@ -1,6 +1,6 @@
 # ADR 0003: Driver em memória para o knex
 
-- **Status:** proposto (decisões 1 e 2 conversadas com o usuário; as marcadas com **[Sugestão]** aguardam aprovação)
+- **Status:** aceito e implementado (etapas 1 a 7 do [plano](../PLANO-KNEX-EM-MEMORIA.md)). As decisões 1 e 2 foram conversadas com o usuário. As marcadas com **[Sugestão]** foram adotadas como padrão na implementação, porque o usuário pediu para avançar; ver "Itens em aberto".
 - **Data:** 2026-12-15
 - **Revisa:** [ADR 0002](0002-servidor-pgwire.md), alternativas descartadas 1 ("cliente customizado do knex") e 2 ("substituto do módulo `pg`"). O ADR 0002 não muda: o servidor pgwire continua sendo o caminho de compatibilidade. Este ADR acrescenta um caminho mais curto, só para o knex.
 
@@ -215,7 +215,7 @@ O `npm run build` gera `lib/index.js` e `lib/index.d.ts`. Para não perder códi
 
 ## Itens em aberto
 
-Decisões marcadas como **[Sugestão]** que precisam de aprovação:
+Decisões marcadas como **[Sugestão]**. Todas foram adotadas como padrão na implementação (o usuário pediu para avançar com o plano). Se alguma for trocada depois, atualize esta lista e o código:
 
 1. `client` e `connection` em `createKnex(config)` geram `TypeError` (§1).
 2. Não passar `version` por padrão, para manter `select version();` nos dois caminhos (§1).
@@ -233,3 +233,20 @@ Fora destas decisões:
 
 - `connection.database` e `application_name` no `createKnex`, aplicados à `MirageSession` (`current_database()`), como o startup do protocolo faz. Hoje a sessão usa o padrão `mirage`.
 - Expor no binding todos os resultados de um script com vários comandos, para igualar o `pg`.
+
+## Situação da implementação
+
+| Item | Onde ficou |
+|---|---|
+| 1. `TypeError` para `client`/`connection` | `lib/index.js` (`createKnex`), testado em `knex-memoria.test.mjs` |
+| 2. Sem `version` | `criarClienteKnex` não passa `version`; o `select version();` roda nos dois caminhos |
+| 3. `canCancelQuery` falso; `_stream` com `0A000` | `lib/knex.js`, `MirageKnexClient` |
+| 4. Plano B | `knex-contrato.test.mjs` (`knexFabrica({client:'pg'}).client.constructor`) |
+| 5. `m.session()` | `MirageSession` no binding, OIDs vindos de `mirage-pgwire::type_oid` |
+| 6. Callback com `setImmediate` | `lib/knex.js` (`query`); a medição contra `process.nextTick` ficou para depois |
+| 7. Parâmetros como texto; `Buffer`/`Date`/arrays dão `0A000` | `prepararValor` em `lib/knex.js` |
+| 8. Erro sem SQLSTATE vira `XX000` | `erroDoBinding` em `lib/knex.js` |
+| 9. `rowMode: 'array'` com `0A000` | `_executar` em `lib/knex.js` |
+| 10. Empacotamento | `lib/binding.js` gerado; `lib/index.js` escrito à mão; knex é `peerDependency` opcional |
+| 11. Suíte compartilhada | `lib/test/knex-suite.mjs`, usada por `wire/knex.test.mjs` e `knex-memoria.test.mjs` |
+
