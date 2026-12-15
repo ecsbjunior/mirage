@@ -844,3 +844,4 @@ module.exports.__napiBindingTarget = __napiStampBindingTarget(nativeBinding, __n
 module.exports = nativeBinding
 module.exports.Mirage = nativeBinding.Mirage
 module.exports.MirageServer = nativeBinding.MirageServer
+module.exports.MirageSession = nativeBinding.MirageSession

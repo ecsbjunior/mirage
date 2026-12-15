@@ -21,6 +21,8 @@ export declare class Mirage {
    * Em caso de erro, lança um `Error` cuja propriedade `code` é o SQLSTATE.
    */
   query(sql: string, params?: Array<any> | undefined | null): any
+  /** Abre uma sessão nova sobre este banco. Cada sessão tem `search_path` próprio. */
+  session(): MirageSession
   /**
    * Sobe o servidor com o protocolo do PostgreSQL sobre este banco. Devolve o servidor,
    * com a porta escolhida (`0` pede uma porta livre) e `close()`.
@@ -34,6 +36,18 @@ export declare class MirageServer {
   get port(): number
   /** Para de aceitar conexões e encerra as abertas. Chamar de novo não faz nada. */
   close(): void
+}
+
+/**
+ * Uma sessão sobre o banco de uma instância `Mirage`. Tem `search_path` e demais
+ * parâmetros próprios, como uma conexão do protocolo.
+ */
+export declare class MirageSession {
+  /**
+   * Igual a `Mirage.query`, mas os `fields` trazem `dataTypeID` e `dataTypeSize`, como
+   * o `pg` devolve. É o que o driver em memória do knex precisa.
+   */
+  query(sql: string, params?: Array<any> | undefined | null): any
 }
 
 /** Opções de `listen`. */

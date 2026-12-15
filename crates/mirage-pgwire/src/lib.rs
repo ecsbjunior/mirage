@@ -184,3 +184,10 @@ pub async fn serve(listener: TcpListener, db: Arc<Mutex<Database>>) -> std::io::
         }
     }
 }
+
+/// OID do protocolo e `typlen` de um tipo do mirage. Usado por quem descreve colunas sem
+/// passar pelo protocolo (por exemplo, o binding Node).
+pub fn type_oid(ty: mirage_core::DataType) -> (u32, i16) {
+    let (pg, size) = valores::pg_type(ty);
+    (pg.oid(), size)
+}

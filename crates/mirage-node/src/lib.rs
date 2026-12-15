@@ -21,6 +21,14 @@ pub struct Mirage {
     session: Mutex<Session>,
 }
 
+/// Uma sessão sobre o banco de uma instância `Mirage`. Tem `search_path` e demais
+/// parâmetros próprios, como uma conexão do protocolo.
+#[napi]
+pub struct MirageSession {
+    db: Arc<Mutex<Database>>,
+    session: Mutex<Session>,
+}
+
 #[napi]
 impl Mirage {
     #[napi(constructor)]
@@ -43,14 +51,16 @@ impl Mirage {
         sql: String,
         params: Option<Vec<serde_json::Value>>,
     ) -> Result<serde_json::Value, napi::Error<String>> {
-        let mut db = lock(&self.db)?;
-        let mut session = lock(&self.session)?;
-        let result = match params.filter(|p| !p.is_empty()) {
-            None => mirage_sql::execute(&mut db, &mut session, &sql)
-                .map(|results| results.last().cloned().unwrap_or_else(empty_result)),
-            Some(values) => run_with_params(&mut db, &mut session, &sql, values),
-        };
-        Ok(to_json(&result.map_err(to_napi)?))
+        run_query(&self.db, &self.session, &sql, params, false)
+    }
+
+    /// Abre uma sessão nova sobre este banco. Cada sessão tem `search_path` próprio.
+    #[napi]
+    pub fn session(&self) -> MirageSession {
+        MirageSession {
+            db: self.db.clone(),
+            session: Mutex::new(Session::new()),
+        }
     }
 
     /// Sobe o servidor com o protocolo do PostgreSQL sobre este banco. Devolve o servidor,
@@ -78,6 +88,38 @@ impl Mirage {
             handle: Mutex::new(Some(handle)),
         })
     }
+}
+
+#[napi]
+impl MirageSession {
+    /// Igual a `Mirage.query`, mas os `fields` trazem `dataTypeID` e `dataTypeSize`, como
+    /// o `pg` devolve. É o que o driver em memória do knex precisa.
+    #[napi]
+    pub fn query(
+        &self,
+        sql: String,
+        params: Option<Vec<serde_json::Value>>,
+    ) -> Result<serde_json::Value, napi::Error<String>> {
+        run_query(&self.db, &self.session, &sql, params, true)
+    }
+}
+
+/// Executa SQL na sessão dada. `oids` inclui os OIDs dos tipos em `fields`.
+fn run_query(
+    db: &Mutex<Database>,
+    session: &Mutex<Session>,
+    sql: &str,
+    params: Option<Vec<serde_json::Value>>,
+    oids: bool,
+) -> Result<serde_json::Value, napi::Error<String>> {
+    let mut db = lock(db)?;
+    let mut session = lock(session)?;
+    let result = match params.filter(|p| !p.is_empty()) {
+        None => mirage_sql::execute(&mut db, &mut session, sql)
+            .map(|results| results.last().cloned().unwrap_or_else(empty_result)),
+        Some(values) => run_with_params(&mut db, &mut session, sql, values),
+    };
+    Ok(to_json(&result.map_err(to_napi)?, oids))
 }
 
 impl Default for Mirage {
@@ -188,11 +230,19 @@ fn param_value(v: &serde_json::Value) -> mirage_core::Result<Value> {
 
 /// Converte um resultado para JSON. `int8` vai como string (igual ao driver `pg`),
 /// `float8` como número, `bool` como booleano e `NULL` como `null`.
-fn to_json(result: &QueryResult) -> serde_json::Value {
+fn to_json(result: &QueryResult, oids: bool) -> serde_json::Value {
     let fields: Vec<_> = result
         .columns
         .iter()
-        .map(|c| json!({ "name": c.name, "type": c.ty.name() }))
+        .map(|c| {
+            let mut field = json!({ "name": c.name, "type": c.ty.name() });
+            if oids {
+                let (oid, size) = mirage_pgwire::type_oid(c.ty);
+                field["dataTypeID"] = json!(oid);
+                field["dataTypeSize"] = json!(size);
+            }
+            field
+        })
         .collect();
     let rows: Vec<_> = result
         .rows
