@@ -51,3 +51,12 @@ test('int8 vai como string e bool como booleano', () => {
   const r = db.query('SELECT a, b FROM t;');
   assert.deepEqual(r.rows, [{ a: '9007199254740993', b: true }]);
 });
+
+test('update e delete: rowCount vem das linhas afetadas, em memória', () => {
+  const db = new Mirage();
+  db.query('create table ud (id int4 primary key, nome text)');
+  db.query("insert into ud values (1, 'a'), (2, 'b')");
+  assert.equal(db.query("update ud set nome = 'z' where id = 1").rowCount, 1);
+  assert.equal(db.query('update ud set nome = $1 where id = $2', ['q', 99]).rowCount, 0);
+  assert.equal(db.query('delete from ud').rowCount, 2);
+});

@@ -119,6 +119,18 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       );
     });
 
+    test('update e del: contagem de linhas afetadas e estado final', async () => {
+      assert.equal(await knex('usuarios').where('id', 2).update({ nome: 'Bruno 2' }), 1);
+      assert.equal(await knex('usuarios').where('id', 99).update({ nome: 'x' }), 0);
+      assert.equal(await knex('usuarios').where('id', 99).del(), 0);
+      assert.equal(await knex('usuarios').where('id', 3).del(), 1);
+      assert.deepEqual(await knex('usuarios').select('id', 'nome').orderBy('id'), [
+        { id: 1, nome: 'Ana' },
+        { id: 2, nome: 'Bruno 2' },
+        { id: 9, nome: 'Zeca' },
+      ]);
+    });
+
     test('schema por instância: searchPath diferente isola as tabelas', async () => {
       await knex.raw('create schema suite_a; create schema suite_b;');
       const a = await criar({ searchPath: ['suite_a'] });
