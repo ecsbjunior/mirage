@@ -111,7 +111,7 @@ function secaoFora(res) {
 const NOTAS = [
   '## Notas de leitura',
   '',
-  '- **Chave primária no mirage não tem índice.** A verificação de chave (`check_primary_keys`, em `crates/mirage-core/src/exec.rs`) varre a tabela. Por isso as escritas com chave primária crescem mais rápido que as sem chave (C2 em lote com e sem PK). O pg-mem indexa a chave. Isso é custo real do mirage, não erro de medição.',
+  '- **A chave primária do mirage tem índice hash** (`crates/mirage-core/src/index.rs`), e a verificação de chave não varre a tabela. Num lote, a escrita com chave fica perto da escrita sem chave. Medições antigas (antes do índice) mostravam o custo quadrático, e não valem mais.',
   '- **O mirage passa pela fronteira napi.** Cada resposta é serializada para JSON e convertida para JavaScript. C0 mostra o custo fixo por consulta; a diferença entre C3-L10 e C3-L1000 mostra o custo por linha devolvida.',
   '- **Latência do pg-mem em zero.** `queryLatency` vai explícito como 0, sem atraso artificial.',
   '- **Rodada fria** não entra na estatística; aparece na tabela de tempo.',

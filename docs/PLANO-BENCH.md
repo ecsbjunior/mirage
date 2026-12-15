@@ -114,7 +114,7 @@ Cenários que alteram o estado usam banco novo em cada rodada. A leitura só con
 1. **Fronteira napi/JSON no mirage.** Cada resposta passa por `serde_json` e pela conversão do napi. Mitigação: é o caminho real do `createKnex`; C0 isola o custo fixo e C3-L10 contra C3-L1000 mostra o custo por linha.
 2. **Agendamento por consulta.** O driver do mirage usa `setImmediate`; o pg-mem usa `timeoutOrImmediate(handler, queryLatency ?? 0)`. Mitigação: passar `queryLatency = 0` explicitamente ao pg-mem e registrar na saída.
 3. **Tipos de retorno.** int8 vira string no mirage. Mitigação: dados só com `integer`, `text`, `boolean` e `double` exato; comparação canônica.
-4. **Chave primária sem índice no mirage.** `check_primary_keys` (em `crates/mirage-core/src/exec.rs`) varre a tabela, então inserir com PK é quadrático. O pg-mem indexa. Mitigação: é custo real, declarado; a variante sem PK em C2 e `--tempo-max` deixam isso explícito.
+4. **Chave primária sem índice no mirage (resolvido).** Até o commit `9ca54aa`, `check_primary_keys` varria a tabela e inserir com PK era quadrático. Com o índice hash (`crates/mirage-core/src/index.rs`), o lote de 10.000 com PK ficou perto do lote sem PK (medição em `bench/resultados/pk-indice.md`, razão 1,02 contra 2,33 antes). A variante sem PK em C2 continua no bench como referência.
 5. **Consulta sem suporte numa das duas.** Mitigação: o portão roda antes de medir; reprovado vai para "fora da comparação".
 6. **Configuração diferente do knex.** Mitigação: o mesmo knex 3.3.0, o mesmo `pool`, o mesmo `searchPath`.
 7. **Cache de parse.** O pg-mem pode guardar AST; o mirage interpreta a cada chamada. Mitigação: fica registrado, sem compensação.
