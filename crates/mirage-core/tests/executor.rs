@@ -858,3 +858,29 @@ fn delete_com_filtro_invalido_da_erro_estatico() {
     );
     assert_eq!(contar(&mut db, &mut s, "com"), 10);
 }
+
+#[test]
+fn update_informa_a_tag_com_o_numero_de_linhas() {
+    let (mut db, mut s) = tabelas_com_e_sem_chave();
+    let mudar = |nome: &str, filtro: Option<Expr>| Statement::Update {
+        table: TableName::unqualified(nome),
+        assignments: vec![("nome".into(), lit(text("z")))],
+        filter: filtro,
+    };
+    let r = execute(
+        &mut db,
+        &mut s,
+        mudar("com", Some(igual(coluna_id(), lit(Value::Int4(2))))),
+    )
+    .unwrap();
+    assert_eq!(r.command_tag, "UPDATE 1");
+    let r = execute(
+        &mut db,
+        &mut s,
+        mudar("com", Some(igual(coluna_id(), lit(Value::Int4(99))))),
+    )
+    .unwrap();
+    assert_eq!(r.command_tag, "UPDATE 0");
+    let r = execute(&mut db, &mut s, mudar("sem", None)).unwrap();
+    assert_eq!(r.command_tag, "UPDATE 10");
+}

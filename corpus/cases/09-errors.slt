@@ -2,9 +2,13 @@
 statement error 42601
 SELEC 1;
 
+# Tabela inexistente: 42P01, como no Postgres.
+statement error 42P01
+UPDATE nada SET a = 1;
+
 # skip: postgres
 statement error 0A000
-UPDATE nada SET a = 1;
+UPDATE t_inexistente_mas_com_returning SET a = 1 RETURNING a;
 
 # skip: postgres
 statement error 0A000

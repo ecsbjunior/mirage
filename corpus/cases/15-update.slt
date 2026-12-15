@@ -1,0 +1,95 @@
+# UPDATE: SET com a linha antiga, chave primária, atomicidade e DEFAULT.
+
+statement ok
+CREATE TABLE atualizar (id int4 PRIMARY KEY, nome text NOT NULL, obs text DEFAULT 'nenhuma');
+
+statement ok
+INSERT INTO atualizar (id, nome) VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement ok
+UPDATE atualizar SET nome = 'bb' WHERE id = 2;
+
+query IT
+SELECT id, nome FROM atualizar ORDER BY id
+----
+1	a
+2	bb
+3	c
+
+# SET id = id não conflita com a própria linha.
+statement ok
+UPDATE atualizar SET id = id WHERE id = 1;
+
+# Troca de chave: a chave nova passa a achar a linha; a antiga some.
+statement ok
+UPDATE atualizar SET id = 20 WHERE id = 2;
+
+query T
+SELECT nome FROM atualizar WHERE id = 20
+----
+bb
+
+query T
+SELECT nome FROM atualizar WHERE id = 2
+----
+
+# Chave que já existe em outra linha: 23505, e nada muda.
+statement error 23505
+UPDATE atualizar SET id = 3 WHERE id = 1;
+
+# Três linhas indo para a mesma chave: 23505.
+statement error 23505
+UPDATE atualizar SET id = 7;
+
+# NULL em coluna NOT NULL: 23502, e nenhuma das linhas muda, mesmo as que viriam antes.
+statement error 23502
+UPDATE atualizar SET nome = NULL WHERE id > 0;
+
+query IT
+SELECT id, nome FROM atualizar ORDER BY id
+----
+1	a
+3	c
+20	bb
+
+# DEFAULT em SET usa o padrão da coluna.
+statement ok
+UPDATE atualizar SET obs = DEFAULT WHERE id = 1;
+
+query T
+SELECT obs FROM atualizar WHERE id = 1
+----
+nenhuma
+
+# As expressões de SET leem a linha antiga: os valores trocam de lugar.
+statement ok
+CREATE TABLE troca (a int4, b int4);
+
+statement ok
+INSERT INTO troca VALUES (1, 2);
+
+statement ok
+UPDATE troca SET a = b, b = a;
+
+query II
+SELECT a, b FROM troca
+----
+2	1
+
+# Coluna inexistente no SET: 42703, antes de ler as linhas.
+statement error 42703
+UPDATE troca SET nada = 1;
+
+# Sem WHERE, atualiza tudo; sem linhas, não faz nada.
+statement ok
+UPDATE troca SET a = 9 WHERE a = 1000;
+
+query II
+SELECT a, b FROM troca
+----
+2	1
+
+# skip: postgres
+# Aritmética em SET não existe no mirage ainda.
+statement error 0A000
+UPDATE troca SET a = a + 1;

@@ -115,6 +115,32 @@ impl Table {
         }
     }
 
+    /// Troca as linhas nas posições dadas. Só mexe no índice das chaves que mudaram: primeiro
+    /// tira todas as antigas, depois põe as novas, para que uma troca de chaves não colida.
+    pub(crate) fn replace(&mut self, novas: Vec<(usize, Vec<Value>)>) {
+        if let Some(pk) = &mut self.pk {
+            let mut entrar = Vec::new();
+            for (p, row) in &novas {
+                let antiga = IndexKey::stored(&self.rows[*p][pk.col]);
+                let nova = IndexKey::stored(&row[pk.col]);
+                if antiga != nova {
+                    if let Some(key) = antiga {
+                        pk.remove(&key);
+                    }
+                    if let Some(key) = nova {
+                        entrar.push((key, *p));
+                    }
+                }
+            }
+            for (key, p) in entrar {
+                pk.insert(key, p);
+            }
+        }
+        for (p, row) in novas {
+            self.rows[p] = row;
+        }
+    }
+
     /// Remove as linhas nas posições dadas (em qualquer ordem, sem repetição) e mantém a ordem
     /// das demais. O índice perde as chaves removidas e as posições restantes são descontadas.
     pub(crate) fn delete(&mut self, posicoes: &[usize]) {
@@ -380,6 +406,37 @@ mod tests {
 
         t.delete(&[]);
         assert_eq!(t.rows().len(), 4);
+    }
+
+    #[test]
+    fn replace_troca_chaves_sem_colidir_e_mantem_o_indice() {
+        let mut db = Database::new();
+        let mut pk = Column::new("id", DataType::Int4, true);
+        pk.primary_key = true;
+        let cols = vec![pk, Column::new("n", DataType::Text, false)];
+        db.create_table(
+            &TableName::unqualified("t"),
+            cols,
+            false,
+            &["public".into()],
+        )
+        .unwrap();
+        let t = db
+            .table_mut(&TableName::unqualified("t"), &["public".into()])
+            .unwrap();
+        t.append(vec![
+            vec![Value::Int4(1), Value::Null],
+            vec![Value::Int4(2), Value::Null],
+        ]);
+
+        // Troca as chaves entre as duas linhas.
+        t.replace(vec![
+            (0, vec![Value::Int4(2), Value::Null]),
+            (1, vec![Value::Int4(1), Value::Null]),
+        ]);
+        assert_eq!(t.pk_entries(), esperado(t));
+        assert_eq!(t.pk_lookup(&IndexKey::Int(1)), Some(1));
+        assert_eq!(t.pk_lookup(&IndexKey::Int(2)), Some(0));
     }
 
     #[test]

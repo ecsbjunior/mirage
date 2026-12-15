@@ -71,11 +71,14 @@ pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Res
             let n = delete(db, session, &table, filter.as_ref())?;
             Ok(command(&format!("DELETE {n}")))
         }
-        // UPDATE entra na próxima etapa; até lá, o comando é recusado.
-        Statement::Update { .. } => Err(Error::new(
-            sqlstate::FEATURE_NOT_SUPPORTED,
-            "feature not supported: UPDATE/DELETE not executed yet",
-        )),
+        Statement::Update {
+            table,
+            assignments,
+            filter,
+        } => {
+            let n = update(db, session, &table, &assignments, filter.as_ref())?;
+            Ok(command(&format!("UPDATE {n}")))
+        }
     }
 }
 
@@ -254,6 +257,113 @@ fn delete(
     Ok(n)
 }
 
+/// Atualiza as linhas que casam com o filtro. Em duas fases: primeiro calcula e valida tudo
+/// sem tocar na tabela; só depois grava. Uma falha no meio não altera nenhuma linha.
+fn update(
+    db: &mut Database,
+    session: &Session,
+    table_name: &TableName,
+    assignments: &[(String, Expr)],
+    filter: Option<&Expr>,
+) -> Result<usize> {
+    let path = session.search_path();
+    let table = db.table(table_name, path)?;
+
+    // Checagem estática: colunas, valores e WHERE, antes de ler qualquer linha.
+    let mut alvos = Vec::with_capacity(assignments.len());
+    for (nome, e) in assignments {
+        let alvo = table.column_index(nome).ok_or_else(|| {
+            Error::new(
+                sqlstate::UNDEFINED_COLUMN,
+                format!(
+                    "column \"{nome}\" of relation \"{}\" does not exist",
+                    table.name
+                ),
+            )
+        })?;
+        if !matches!(e, Expr::Default) {
+            check_expr(e, Some(table))?;
+        }
+        alvos.push(alvo);
+    }
+    if let Some(f) = filter {
+        expect_boolean(check_expr(f, Some(table))?, "WHERE")?;
+    }
+
+    // Fase 1: calcular as linhas novas. O contador de `serial` avança mesmo se algo falhar,
+    // como no INSERT, então ele é gravado de volta nos dois casos.
+    let posicoes = matching_positions(table, filter)?;
+    let mut serials: Vec<Option<i64>> = table.columns.iter().map(|c| c.serial_next).collect();
+    let novas = plan_updates(table, &alvos, assignments, &posicoes, &mut serials);
+    let target = db.table_mut(table_name, path)?;
+    for (col, next) in target.columns.iter_mut().zip(serials) {
+        col.serial_next = next;
+    }
+    let novas = novas?;
+
+    // Fase 2: a chave é conferida ao fim do comando. Uma chave nova só conflita com linha que
+    // não está sendo atualizada, ou com outra linha atualizada para a mesma chave.
+    let target = db.table(table_name, path)?;
+    check_updated_keys(target, &novas)?;
+    let n = novas.len();
+    db.table_mut(table_name, path)?.replace(novas);
+    Ok(n)
+}
+
+/// Calcula as linhas novas. Todas as expressões de SET leem a linha antiga.
+fn plan_updates(
+    table: &Table,
+    alvos: &[usize],
+    assignments: &[(String, Expr)],
+    posicoes: &[usize],
+    serials: &mut [Option<i64>],
+) -> Result<Vec<(usize, Vec<Value>)>> {
+    let cols = table.columns.as_slice();
+    let mut novas = Vec::with_capacity(posicoes.len());
+    for &p in posicoes {
+        let antiga = &table.rows()[p];
+        let mut nova = antiga.clone();
+        for (alvo, (_, e)) in alvos.iter().zip(assignments) {
+            let col = &table.columns[*alvo];
+            let v = match e {
+                Expr::Default => column_default(col, &mut serials[*alvo])?,
+                outra => eval(outra, antiga, cols)?,
+            };
+            nova[*alvo] = assign_value(col, &table.name, v)?;
+        }
+        novas.push((p, nova));
+    }
+    Ok(novas)
+}
+
+/// Chave primária depois do UPDATE: duas linhas com a mesma chave nova dão 23505, e uma chave
+/// nova que já existe em outra linha, que não está sendo atualizada, também.
+fn check_updated_keys(table: &Table, novas: &[(usize, Vec<Value>)]) -> Result<()> {
+    let Some(col) = table.pk_column() else {
+        return Ok(());
+    };
+    let atualizadas: HashSet<usize> = novas.iter().map(|(p, _)| *p).collect();
+    let mut chaves = HashSet::new();
+    for (_, row) in novas {
+        let Some(key) = IndexKey::stored(&row[col]) else {
+            continue;
+        };
+        let ocupada_fora = table
+            .pk_lookup(&key)
+            .is_some_and(|q| !atualizadas.contains(&q));
+        if ocupada_fora || !chaves.insert(key) {
+            return Err(Error::new(
+                sqlstate::UNIQUE_VIOLATION,
+                format!(
+                    "duplicate key value violates unique constraint \"{}_pkey\"",
+                    table.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Posições das linhas que passam no filtro, em ordem. Usa o índice quando ele responde.
 fn matching_positions(table: &Table, filter: Option<&Expr>) -> Result<Vec<usize>> {
     let cols = table.columns.as_slice();
@@ -333,40 +443,50 @@ fn build_row(
     for (i, (col, value)) in table.columns.iter().zip(given).enumerate() {
         let value = match value {
             Some(v) => v,
-            None => match serials[i] {
-                Some(next) => {
-                    serials[i] = Some(next + 1);
-                    Value::Int8(next).coerce_to(col.ty)?
-                }
-                None => col.default.clone().unwrap_or(Value::Null),
-            },
+            None => column_default(col, &mut serials[i])?,
         };
-        let value = if value.is_null() {
-            if col.not_null {
-                return Err(Error::new(
-                    sqlstate::NOT_NULL_VIOLATION,
-                    format!(
-                        "null value in column \"{}\" of relation \"{}\" violates not-null constraint",
-                        col.name, table.name
-                    ),
-                ));
-            }
-            Value::Null
-        } else {
-            let value = value.coerce_to(col.ty)?;
-            if let (Value::Text(text), Some(max)) = (&value, col.max_len)
-                && text.chars().count() > max
-            {
-                return Err(Error::new(
-                    sqlstate::STRING_DATA_RIGHT_TRUNCATION,
-                    format!("value too long for type character varying({max})"),
-                ));
-            }
-            value
-        };
-        row.push(value);
+        row.push(assign_value(col, &table.name, value)?);
     }
     Ok(row)
+}
+
+/// Valor de uma coluna sem valor explícito: o próximo `serial`, o padrão, ou NULL.
+fn column_default(col: &Column, serial: &mut Option<i64>) -> Result<Value> {
+    match serial {
+        // Como antes: o contador avança mesmo se a coerção falhar.
+        Some(next) => {
+            let v = *next;
+            *next += 1;
+            Value::Int8(v).coerce_to(col.ty)
+        }
+        None => Ok(col.default.clone().unwrap_or(Value::Null)),
+    }
+}
+
+/// Aplica as regras de uma coluna a um valor: NOT NULL, tipo e limite de `varchar(n)`.
+fn assign_value(col: &Column, table: &str, value: Value) -> Result<Value> {
+    if value.is_null() {
+        if col.not_null {
+            return Err(Error::new(
+                sqlstate::NOT_NULL_VIOLATION,
+                format!(
+                    "null value in column \"{}\" of relation \"{table}\" violates not-null constraint",
+                    col.name
+                ),
+            ));
+        }
+        return Ok(Value::Null);
+    }
+    let value = value.coerce_to(col.ty)?;
+    if let (Value::Text(text), Some(max)) = (&value, col.max_len)
+        && text.chars().count() > max
+    {
+        return Err(Error::new(
+            sqlstate::STRING_DATA_RIGHT_TRUNCATION,
+            format!("value too long for type character varying({max})"),
+        ));
+    }
+    Ok(value)
 }
 
 /// Chave primária: a chave da linha, se a tabela tem chave. Falha se ela já existe na tabela
