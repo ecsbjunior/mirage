@@ -18,7 +18,7 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 - **Efeito esperado:** C4-U e C4-D entram no portão `ok` e são medidos.
 - **Plano:** `docs/PLANO-PK-E-DML.md`.
 
-### 3. Agregados sem GROUP BY: count(*), max, min, sum
+### 3. Agregados sem GROUP BY: count(*), max, min, sum (concluído: commits `3547ab5`, `6f110b9`)
 - **Problema:** `select count(*) from t` e `select max(id) from t` dão `0A000` ("função com argumentos").
 - **Evidência:** sondagem de SQL (2026-12-15). Asserções de teste costumam usar `count`.
 - **Plano:** a fazer. Começa por `count(*)` sem `GROUP BY`.
@@ -54,6 +54,7 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 
 - Uma só chave primária por tabela, com 42P16 (commit `95fbd76`).
 - Índice hash na chave primária: lote de 10.000 com PK ficou em 1,02 vez o lote sem PK, antes 2,33 (`bench/resultados/pk-indice.md`).
+- count(*), count(expr), max, min e sum sem GROUP BY (commit `3547ab5`); DISTINCT e GROUP BY continuam pendentes.
 - UPDATE e DELETE, com `DEFAULT`, parâmetros, tags do protocolo e knex. C4-U ~70 ms e C4-D ~86 ms por 1000 chamadas (`bench/resultados/dml.md`).
 
 - `rowCount` de INSERT, UPDATE e DELETE vem da tag (commit `0acf527`).
