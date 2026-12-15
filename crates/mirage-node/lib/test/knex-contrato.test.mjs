@@ -1,0 +1,57 @@
+// Contrato com os internos do knex que o caminho em memória usa (ADR 0003, decisão 2 e plano B).
+// Se uma versão do knex mudar isso, este teste falha com o nome do método que sumiu.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { Mirage } from '../index.js';
+
+const require = createRequire(import.meta.url);
+const METODOS = [
+  '_driver',
+  '_acquireOnlyConnection',
+  'acquireRawConnection',
+  '_query',
+  'processResponse',
+  '_stream',
+  'setSchemaSearchPath',
+];
+
+test('o caminho interno do cliente Postgres do knex resolve e é uma classe', () => {
+  const ClientePG = require('knex/lib/dialects/postgres');
+  assert.equal(typeof ClientePG, 'function');
+  assert.equal(ClientePG.prototype.driverName, 'pg');
+});
+
+test('o protótipo tem os métodos que createKnex sobrescreve ou usa', () => {
+  const ClientePG = require('knex/lib/dialects/postgres');
+  for (const m of METODOS) {
+    assert.equal(
+      typeof ClientePG.prototype[m],
+      'function',
+      `knex ${require('knex/package.json').version} não tem ${m}: revisar lib/knex.js (ADR 0003)`,
+    );
+  }
+});
+
+test('o plano B funciona: knex({ client: "pg" }) expõe a mesma classe', async () => {
+  const ClientePG = require('knex/lib/dialects/postgres');
+  const knexFabrica = require('knex');
+  const k = knexFabrica({ client: 'pg' });
+  try {
+    assert.equal(k.client.constructor, ClientePG);
+  } finally {
+    // Sem connection, nenhum pool foi aberto; destroy() só libera o que existe.
+    await k.destroy();
+  }
+});
+
+test('a versão instalada do knex satisfaz o peerDependency', () => {
+  const versao = require('knex/package.json').version;
+  const [maior, menor] = versao.split('.').map(Number);
+  assert.equal(maior, 3, `major do knex: ${versao}`);
+  assert.ok(menor >= 3, `knex ${versao} é anterior a 3.3.0`);
+});
+
+test('o pacote principal segue expondo createKnex', () => {
+  assert.equal(typeof new Mirage().createKnex, 'function');
+});

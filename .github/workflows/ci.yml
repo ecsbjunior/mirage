@@ -3,6 +3,9 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 jobs:
   rust:
@@ -70,3 +73,25 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p mirage-sql --test fidelidade
+
+  knex-latest:
+    # Informativo: roda o caminho do knex contra a última 3.x e não bloqueia o merge.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/mirage-node/package-lock.json
+      - run: npm ci
+        working-directory: crates/mirage-node
+      - run: npm run build
+        working-directory: crates/mirage-node
+      - run: npm install knex@3 --no-save
+        working-directory: crates/mirage-node
+      - run: npm test
+        working-directory: crates/mirage-node
