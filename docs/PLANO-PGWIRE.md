@@ -126,6 +126,8 @@ Cada etapa só começa quando as dependências dela passam no critério de aceit
 
 ### Etapa 4: crate `mirage-pgwire` e startup
 
+- **Status:** concluída.
+
 - **Objetivo:** aceitar conexões. **[Decidido §1, §7, §8, §9]**
 - **Entregáveis:**
   - Dependências do workspace (seção 2) e o crate `crates/mirage-pgwire`.
@@ -139,6 +141,8 @@ Cada etapa só começa quando as dependências dela passam no critério de aceit
 - **Depende de:** nada.
 
 ### Etapa 5: Simple Query
+
+- **Status:** concluída.
 
 - **Objetivo:** executar SQL em texto pelo protocolo.
 - **Entregáveis:**
@@ -160,6 +164,8 @@ Cada etapa só começa quando as dependências dela passam no critério de aceit
 - **Depende de:** etapas 3 e 4.
 
 ### Etapa 6: Extended Query
+
+- **Status:** concluída.
 
 - **Objetivo:** consultas com parâmetros, como fazem o `pg` e o crate `postgres`. **[Decidido §2–§5]**
 - **Entregáveis:**
@@ -184,10 +190,12 @@ Cada etapa só começa quando as dependências dela passam no critério de aceit
 
 ### Etapa 7: teste com o driver `pg` em Node
 
+- **Status:** concluída.
+
 - **Objetivo:** provar o fluxo do `pg`: Parse, Bind, Describe P, Execute e Sync no mesmo envio, com parâmetros em texto.
 - **Entregáveis:**
   - `pg` em `devDependencies` de `crates/mirage-node`.
-  - Helper `lib/test/wire/servidor.mjs`: faz `spawn` de `MIRAGE_SERVER_BIN` (padrão `../../target/debug/mirage-server`) com `--port 0`, lê a porta e encerra o processo no `after`.
+  - Helper `lib/test/wire/servidor.mjs`: sobe o servidor com `listen({ port: 0 })` do binding, e fecha com `close()` no `after`. **[Mudou na etapa 9]** Antes era um `spawn` do `mirage-server`. O binário passa a ser testado só em Rust (`startup`, `corpus_protocolo` e `estendido`).
   - Script `test:wire` separado. `npm test` continua sem exigir o binário.
 - **Aceite:** `cargo build -p mirage-pgwire && npm run test:wire` em `crates/mirage-node`, com `pg.test.mjs` cobrindo:
   - `select 1 as n` devolve `n === 1` (`number`);
@@ -198,6 +206,8 @@ Cada etapa só começa quando as dependências dela passam no critério de aceit
 - **Depende de:** etapa 6.
 
 ### Etapa 8: teste com knex real
+
+- **Status:** concluída.
 
 - **Objetivo:** o fluxo da seção 1.
 - **Entregáveis:**
@@ -210,6 +220,8 @@ Cada etapa só começa quando as dependências dela passam no critério de aceit
 - **Depende de:** etapa 7.
 
 ### Etapa 8b: DDL que o knex gera
+
+- **Status:** concluída.
 
 - **Objetivo:** aceitar `varchar(n)`, `serial`, `PRIMARY KEY`, `DEFAULT` e `IN`, com o mesmo critério de fidelidade do corpus. **[Decidido §2]**
 - **Entregáveis:**
@@ -228,18 +240,20 @@ Cada etapa só começa quando as dependências dela passam no critério de aceit
 
 ### Etapa 9: binding Node com parâmetros e `listen()`
 
+- **Status:** concluída.
+
 - **Objetivo:** o mesmo `Database` acessível pelo napi e pela rede. **[Decidido §10]**
 - **Entregáveis:**
   - `Mirage.query(sql, params?)`: parse, `prepare`, `bind` e execução. Com parâmetros, a SQL precisa ter um único comando (`42601` se tiver mais). Número inteiro que cabe em 32 bits vai como `int4`, outro inteiro como `int8`, o resto como `float8`; string como `text`; booleano como `bool`; `null` como NULL. O `bind` ajusta ao tipo que o servidor fixou. **[Sugestão]**
   - `Mirage.listen({ host?, port? }) -> Promise<MirageServer>`, em que `MirageServer` tem `port` e `close()`. `close()` para de aceitar conexões e encerra as abertas. **[Sugestão]** A instância guarda `Arc<Mutex<Database>>`, e a `Session` própria fica no objeto.
   - `mirage_pgwire` expõe um `serve` cancelável: as conexões vivem num `JoinSet`, então abortar a tarefa encerra tudo.
-  - Os testes de Node passam a usar `listen({ port: 0 })`, como manda o §10 do ADR. **[Sugestão]** Os testes da etapa 7 e 8 continuam usando o binário, que segue como teste do servidor de verdade.
+  - Os testes de wire (etapas 7 e 8) passam a usar `listen({ port: 0 })`, como manda a decisão 3 do ADR 0002. O binário `mirage-server` fica coberto pelos testes Rust.
 - **Aceite:** `lib/test/listen.test.mjs` cria a tabela com `m.query`, conecta com `pg` em `m.listen({ port: 0 })` e lê as linhas. Também cobre `close()` e `query` com parâmetros.
 - **Depende de:** etapa 8b (a DDL, para que o knex funcione contra o binding).
 
 ### CI
 
-- O CI ganha `cargo test -p mirage-pgwire` e um job com `cargo build -p mirage-pgwire && npm ci && npm run test:wire`. O `psql` fica manual.
+- O job `rust` já roda `cargo test --workspace`, que inclui `mirage-pgwire`. O job `wire` faz `npm ci`, `npm run build` e `npm run test:wire`. O `psql` fica manual.
 
 ## 4. Riscos e pontos em aberto
 
@@ -261,6 +275,14 @@ Tudo é **[Sugestão]**, salvo indicação.
 - **Como os testes obtêm um servidor:** binário com `--port 0` (este plano) ou `Mirage.listen()` (etapa 9), que compartilha o estado.
 - **Versão anunciada:** `17.0`. Deve ser a mesma major do Postgres da fidelidade, porque clientes ligam recursos pela versão.
 - **Motor ou interceptação:** este plano ensina `SET`, `SHOW` e `version()` ao motor. Interceptar o texto no `mirage-pgwire` é mais rápido, mas não serve ao binding nem ao corpus.
+
+### Diferenças conhecidas (registradas)
+
+- **Tag de `SHOW`:** o `pgwire` acrescenta o número de linhas à tag, então sai `SHOW 1` onde o Postgres manda `SHOW`. O valor é o mesmo.
+- **OID do `varchar`:** `varchar(n)` vai como `text` (OID 25). O Postgres usa `varchar` (1043). Não afeta o knex.
+- **Portal suspenso (`max_rows`):** o `pgwire` guarda o stream do resultado e envia por partes, mas não há teste para isso.
+- **`select version();`:** o knex 3.3 não emite essa consulta sozinho. A regex de versão é coberta pelo teste de `sessao`.
+- **`serial`:** o contador avança quando um INSERT falha, como no Postgres. Um valor explícito não move o contador, também como no Postgres. Chave com mais de uma coluna é `0A000` (o Postgres aceita).
 
 ### Riscos
 
