@@ -17,8 +17,17 @@ INSERT INTO u VALUES (9999999999, 'x', true);
 statement error 22P02
 INSERT INTO u VALUES ('abc', 'x', true);
 
-statement error 42601
+statement ok
 INSERT INTO u VALUES (4, 'x');
+
+statement error 42601
+INSERT INTO u (id, nome) VALUES (8);
+
+statement error 42601
+INSERT INTO u (id) VALUES (8, 'x');
+
+statement error 42601
+INSERT INTO u VALUES (8, 'x', true, 9);
 
 statement error 42703
 INSERT INTO u (coluna_nova) VALUES (4);
@@ -39,5 +48,6 @@ SELECT id, nome, ativo FROM u ORDER BY id
 1	Ana	t
 2	NULL	f
 3	NULL	NULL
+4	x	NULL
 5	a	t
 6	b	NULL

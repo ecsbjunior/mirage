@@ -11,3 +11,6 @@ workspace = true
 [dependencies]
 mirage-core.workspace = true
 sqlparser.workspace = true
+
+[dev-dependencies]
+postgres.workspace = true

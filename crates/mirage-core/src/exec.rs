@@ -115,12 +115,15 @@ fn insert_targets(
     };
     for row in rows {
         match row.len().cmp(&targets.len()) {
-            Ordering::Less => {
+            // Sem lista de colunas, valores faltantes ficam NULL (como no Postgres).
+            // Com lista, a contagem precisa bater.
+            Ordering::Less if columns.is_some() => {
                 return Err(Error::new(
                     sqlstate::SYNTAX_ERROR,
                     "INSERT has more target columns than expressions",
                 ));
             }
+            Ordering::Less => {}
             Ordering::Greater => {
                 return Err(Error::new(
                     sqlstate::SYNTAX_ERROR,

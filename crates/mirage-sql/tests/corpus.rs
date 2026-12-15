@@ -1,88 +1,13 @@
-//! Executa o corpus compartilhado em `corpus/cases` (formato sqllogictest simplificado).
-//!
-//! Registros, separados por linha em branco:
-//! - `statement ok` seguido de SQL: deve executar sem erro.
-//! - `statement error <SQLSTATE>` seguido de SQL: deve falhar com esse código.
-//! - `query <tipos>` seguido de SQL, `----` e linhas esperadas separadas por tab.
-//!   `NULL` é o valor nulo. Uma linha vazia após `----` significa zero linhas.
-//! - Linhas que começam com `#` são comentários.
+//! Executa o corpus compartilhado em `corpus/cases` contra o mirage.
+
+mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mirage_core::{Database, Session, Value};
+use common::{Kind, cell, parse};
+use mirage_core::{Database, Session};
 use mirage_sql::execute;
-
-#[derive(Debug)]
-enum Kind {
-    StatementOk,
-    StatementError(String),
-    Query,
-}
-
-#[derive(Debug)]
-struct Record {
-    line: usize,
-    kind: Kind,
-    sql: String,
-    expected: Vec<String>,
-}
-
-fn parse(text: &str) -> Vec<Record> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut records = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i].trim_end();
-        if line.is_empty() || line.starts_with('#') {
-            i += 1;
-            continue;
-        }
-        let start = i + 1;
-        let kind = if line == "statement ok" {
-            Kind::StatementOk
-        } else if let Some(code) = line.strip_prefix("statement error ") {
-            Kind::StatementError(code.trim().to_owned())
-        } else if line.starts_with("query") {
-            Kind::Query
-        } else {
-            panic!("linha {}: registro desconhecido: {line}", i + 1);
-        };
-        i += 1;
-
-        let mut sql = Vec::new();
-        while i < lines.len() && !lines[i].trim().is_empty() && lines[i].trim() != "----" {
-            sql.push(lines[i]);
-            i += 1;
-        }
-
-        let mut expected = Vec::new();
-        if i < lines.len() && lines[i].trim() == "----" {
-            i += 1;
-            while i < lines.len() && !lines[i].trim().is_empty() {
-                expected.push(lines[i].to_owned());
-                i += 1;
-            }
-        }
-
-        records.push(Record {
-            line: start,
-            kind,
-            sql: sql.join("\n"),
-            expected,
-        });
-    }
-    records
-}
-
-/// Texto de uma célula como aparece no corpus.
-fn cell(v: &Value) -> String {
-    match v.to_text() {
-        None => "NULL".to_owned(),
-        Some(s) if s.is_empty() => "(empty)".to_owned(),
-        Some(s) => s,
-    }
-}
 
 fn run_case(path: &Path) -> Vec<String> {
     let text = fs::read_to_string(path).expect("ler caso");
