@@ -36,10 +36,11 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 - **Problema:** `LIKE` dá `0A000` ("expressão não suportada"); `coalesce` dá `0A000` ("função com argumentos").
 - **Evidência:** sondagem de SQL.
 
-### 7. Cache de AST por SQL
+### 7. Cache de AST por SQL (medido: não implementado)
 - **Problema:** cada chamada faz parse do SQL.
-- **Evidência:** C0 (consulta trivial) mirage 0,52 ms, pg-mem 0,68 ms. O parse é parte desse custo, mas não medimos a parcela. Medir antes de implementar.
-- **Proposta:** medir o custo do parse isoladamente; se for relevante, cache LRU por texto.
+- **Medição (2026-12-15, `cargo run --release`, 20.000 repetições):** parse de `select 1 as n` = 2,9 µs; de um select com 3 parâmetros = 10,5 µs; de um insert com 1000 linhas = 3,4 ms (texto diferente a cada chamada, então o cache não ajudaria).
+- **Comparação com o bench (`bench/resultados/ultimo.md`, mediana):** C0 = 520 µs, então o parse é ~0,6%; C3-L10 = 1,89 ms, parse ~0,5%.
+- **Decisão:** não implementar. O ganho seria inferior a 1% nas consultas de leitura, e o cache teria que ser invalidado quando o estado do banco muda (`resolve_functions` e `prepare` dependem dele). Revisar só se o custo fixo cair abaixo de ~50 µs.
 
 ## Outros itens sinalizados pela sondagem (sem prioridade ainda)
 
