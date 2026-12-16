@@ -50,6 +50,7 @@ mod params {
             table: TableName::unqualified("t"),
             columns: Some(vec!["id".into(), "nome".into()]),
             rows: vec![vec![param(1), param(2)]],
+            on_conflict: None,
         };
         let p = prepare(&db, &s, stmt, &[]).unwrap();
         assert_eq!(p.param_types, vec![DataType::Int4, DataType::Text]);
@@ -216,6 +217,7 @@ mod params {
                     Expr::Literal(Value::Text("a".into())),
                     Expr::Literal(Value::Bool(true)),
                 ]],
+                on_conflict: None,
             },
         )
         .unwrap();
@@ -270,6 +272,7 @@ mod params {
                 table: TableName::unqualified("pk_t"),
                 columns: None,
                 rows: linhas,
+                on_conflict: None,
             },
         )
         .unwrap();

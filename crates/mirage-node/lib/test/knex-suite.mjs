@@ -275,6 +275,28 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       await knex.schema.dropTable('tmp_uuid');
     });
 
+    test('onConflict com merge e ignore pelo knex', async () => {
+      await knex.schema.createTable('tmp_upsert', (t) => {
+        t.integer('empresa');
+        t.integer('produto');
+        t.bigInteger('quantidade');
+        t.unique(['empresa', 'produto']);
+      });
+      await knex('tmp_upsert').insert({ empresa: 1, produto: 1, quantidade: 5 });
+      await knex('tmp_upsert')
+        .insert({ empresa: 1, produto: 1, quantidade: 3 })
+        .onConflict(['empresa', 'produto'])
+        .merge({ quantidade: knex.raw('?? + ?', ['tmp_upsert.quantidade', 3]) });
+      await knex('tmp_upsert')
+        .insert({ empresa: 1, produto: 1, quantidade: 1 })
+        .onConflict(['empresa', 'produto'])
+        .ignore();
+      const linhas = await knex('tmp_upsert');
+      assert.equal(linhas.length, 1);
+      assert.equal(String(linhas[0].quantidade), '8');
+      await knex.schema.dropTable('tmp_upsert');
+    });
+
     test('chave estrangeira pelo knex: 23503 e onDelete cascade', async () => {
       await knex.schema.createTable('tmp_pai', (t) => t.integer('id').primary());
       await knex.schema.createTable('tmp_filho', (t) => {

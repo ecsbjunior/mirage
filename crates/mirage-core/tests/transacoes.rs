@@ -37,6 +37,7 @@ fn inserir(db: &mut Database, s: &mut Session, id: i32) -> Result<(), &'static s
                 Expr::Literal(Value::Int4(id)),
                 Expr::Literal(Value::Text("x".into())),
             ]],
+            on_conflict: None,
         },
     )
     .map(|_| ())

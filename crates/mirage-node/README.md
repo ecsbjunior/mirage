@@ -100,7 +100,8 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | `float()` / tipo `real` | `0A000` | Use `double` |
 | Parâmetros `Buffer` ou arrays | `0A000` (só `createKnex`) | O `pg` converte arrays em texto antes de enviar, então pelo protocolo não dão erro |
 | `timestamp(p)`, `interval`, `date`, `time` | `0A000` | Só `timestamp`, `timestamptz` e `uuid`, sem precisão informada. Sessão sempre em UTC |
-| `gen_random_uuid()`, `jsonb` e `ON CONFLICT` | `0A000` | Ainda não suportados. As migrations do Nimbus usam `jsonb` |
+| `gen_random_uuid()` e operadores de `jsonb` (`->`, `@>`) | `0A000` | Ainda não suportados. `jsonb` como coluna já é aceito |
+| `ON CONFLICT ON CONSTRAINT`, `WHERE` no alvo ou no `DO UPDATE` | `0A000` | `ON CONFLICT (colunas)` com `DO NOTHING` ou `DO UPDATE SET` funciona, e o alvo precisa casar com uma chave única |
 | Chave estrangeira com `ON UPDATE` diferente de `NO ACTION`, `ON DELETE SET DEFAULT`, `DEFERRABLE` ou `MATCH FULL` | `0A000` | `ON DELETE` aceita `NO ACTION`, `RESTRICT`, `CASCADE` e `SET NULL`. Sem deferrable: a conferência é imediata, não ao fim da transação |
 | `information_schema` | `42P01` | Só `information_schema.tables` e `information_schema.columns`, somente leitura (o que o `hasTable` e o `hasColumn` do knex consultam) |
 | Funções de data (`extract`, `date_trunc`, somas com intervalo) | `42883` ou `0A000` | Só `now()` e `CURRENT_TIMESTAMP` |

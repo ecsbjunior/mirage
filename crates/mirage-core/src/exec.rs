@@ -8,8 +8,8 @@ use crate::catalog::{
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, Probe};
 use crate::plan::{
-    Acao, AggFunc, ArithOp, CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem,
-    Statement, for_each_expr_mut, visit_mut,
+    Acao, AggFunc, ArithOp, CmpOp, ColumnMeta, ConflictAction, Expr, OnConflict, OrderBy,
+    QueryResult, Select, SelectItem, Statement, for_each_expr_mut, visit_mut,
 };
 use crate::session::{SERVER_VERSION, Session, Transaction};
 use crate::types::{DataType, Value};
@@ -197,8 +197,17 @@ fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<Quer
             table,
             columns,
             rows,
+            on_conflict,
         } => {
-            let (n, _) = insert(db, session, &table, columns.as_deref(), rows, false)?;
+            let (n, _) = insert(
+                db,
+                session,
+                &table,
+                columns.as_deref(),
+                rows,
+                on_conflict.as_ref(),
+                false,
+            )?;
             Ok(command(&format!("INSERT 0 {n}")))
         }
         Statement::Select(select) => select_rows(db, session, &select),
@@ -347,18 +356,10 @@ fn check_duplicate_columns(columns: &[Column]) -> Result<()> {
 }
 
 /// INSERT. Devolve quantas linhas entraram e, se `retorno`, as próprias linhas (para RETURNING).
-fn insert(
-    db: &mut Database,
-    session: &Session,
-    table_name: &TableName,
-    columns: Option<&[String]>,
-    rows: Vec<Vec<Expr>>,
-    retorno: bool,
-) -> Result<(usize, Vec<Vec<Value>>)> {
-    let path = session.search_path();
-    // `None` marca `DEFAULT`: o valor da coluna sai do padrão, se houver.
-    let rows = rows
-        .iter()
+/// Avalia as expressões de cada linha antes de qualquer escrita. `None` marca `DEFAULT`: o valor
+/// da coluna sai do padrão, se houver.
+fn avaliar_linhas(rows: &[Vec<Expr>]) -> Result<Vec<Vec<Option<Value>>>> {
+    rows.iter()
         .map(|row| {
             row.iter()
                 .map(|e| match e {
@@ -367,7 +368,38 @@ fn insert(
                 })
                 .collect::<Result<Vec<Option<Value>>>>()
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect()
+}
+
+/// Dados de um INSERT com `ON CONFLICT`, resolvidos uma vez antes da primeira linha.
+struct ContextoConflito {
+    targets: Vec<usize>,
+    /// Colunas do árbitro; `None` quando não há alvo (só com `DO NOTHING`).
+    arbitro: Option<Vec<usize>>,
+    fazer_nada: bool,
+    sets: Vec<(usize, Expr)>,
+    colunas: Vec<Column>,
+    /// Colunas da tabela seguidas das `excluded.<coluna>`, para avaliar o `SET`.
+    combinadas: Vec<Column>,
+    nome_tabela: String,
+    chave_filha: (String, String),
+    referentes: Vec<(String, String, ChaveEstrangeira)>,
+}
+
+fn insert(
+    db: &mut Database,
+    session: &Session,
+    table_name: &TableName,
+    columns: Option<&[String]>,
+    rows: Vec<Vec<Expr>>,
+    conflito: Option<&OnConflict>,
+    retorno: bool,
+) -> Result<(usize, Vec<Vec<Value>>)> {
+    let path = session.search_path();
+    let rows = avaliar_linhas(&rows)?;
+    if let Some(conflito) = conflito {
+        return insert_com_conflito(db, session, table_name, columns, rows, conflito, retorno);
+    }
 
     let table = db.table(table_name, path)?;
     let chave_filha = db.locate(table_name, path)?;
@@ -429,6 +461,212 @@ fn insert(
     let linhas = if retorno { built.clone() } else { Vec::new() };
     target.append(built);
     Ok((n, linhas))
+}
+
+/// INSERT com `ON CONFLICT`. Aplica linha a linha sobre a própria tabela, como o Postgres. Se
+/// qualquer linha falha, a tabela volta ao estado anterior; o contador de `serial` não volta.
+fn insert_com_conflito(
+    db: &mut Database,
+    session: &Session,
+    table_name: &TableName,
+    columns: Option<&[String]>,
+    rows: Vec<Vec<Option<Value>>>,
+    conflito: &OnConflict,
+    retorno: bool,
+) -> Result<(usize, Vec<Vec<Value>>)> {
+    let path = session.search_path();
+    let ctx = {
+        let table = db.table(table_name, path)?;
+        let targets = insert_targets(table, columns, &rows)?;
+        let (arbitro, fazer_nada, sets) = match (&conflito.target, &conflito.action) {
+            (None, ConflictAction::DoUpdate(_)) => {
+                return Err(Error::new(
+                    sqlstate::SYNTAX_ERROR,
+                    "ON CONFLICT DO UPDATE requer um alvo de conflito",
+                ));
+            }
+            (None, ConflictAction::DoNothing) => (None, true, Vec::new()),
+            (Some(nomes), acao) => {
+                let idx = colunas_do_alvo(table, nomes)?;
+                let sets = match acao {
+                    ConflictAction::DoNothing => Vec::new(),
+                    ConflictAction::DoUpdate(atribuicoes) => atribuicoes
+                        .iter()
+                        .map(|(c, e)| resolve_set(table, c, e))
+                        .collect::<Result<Vec<_>>>()?,
+                };
+                (Some(idx), matches!(acao, ConflictAction::DoNothing), sets)
+            }
+        };
+        let chave_filha = db.locate(table_name, path)?;
+        let referentes = db.referencias_a(&chave_filha.0, &chave_filha.1);
+        ContextoConflito {
+            targets,
+            arbitro,
+            fazer_nada,
+            sets,
+            colunas: table.columns.clone(),
+            combinadas: colunas_combinadas(&table.columns),
+            nome_tabela: table.name.clone(),
+            chave_filha,
+            referentes,
+        }
+    };
+    let original = db.table(table_name, path)?.clone();
+    let mut serials: Vec<Option<i64>> = original.columns.iter().map(|c| c.serial_next).collect();
+    let resultado = aplicar_com_conflito(
+        db,
+        table_name,
+        path,
+        &ctx,
+        rows,
+        &mut serials,
+        session.instante(),
+        retorno,
+    );
+    let alvo = db.table_mut(table_name, path)?;
+    if resultado.is_err() {
+        *alvo = original;
+    }
+    for (col, next) in alvo.columns.iter_mut().zip(serials) {
+        col.serial_next = next;
+    }
+    resultado
+}
+
+#[allow(clippy::too_many_arguments)]
+fn aplicar_com_conflito(
+    db: &mut Database,
+    table_name: &TableName,
+    path: &[String],
+    ctx: &ContextoConflito,
+    rows: Vec<Vec<Option<Value>>>,
+    serials: &mut [Option<i64>],
+    instante: i64,
+    retorno: bool,
+) -> Result<(usize, Vec<Vec<Value>>)> {
+    let chave = (ctx.chave_filha.0.as_str(), ctx.chave_filha.1.as_str());
+    let mut n = 0;
+    let mut afetadas = Vec::new();
+    // Posições já inseridas ou atualizadas neste comando: tocar de novo é erro (`21000`).
+    let mut tocadas: HashSet<usize> = HashSet::new();
+    for valores in rows {
+        let row = build_row(
+            db.table(table_name, path)?,
+            &ctx.targets,
+            valores,
+            serials,
+            instante,
+        )?;
+        let table = db.table(table_name, path)?;
+        let existente = match &ctx.arbitro {
+            Some(cols) => {
+                let v: Vec<Value> = cols.iter().map(|&c| row[c].clone()).collect();
+                if v.iter().any(Value::is_null) {
+                    None
+                } else {
+                    table.posicao_de(cols, &v)
+                }
+            }
+            None => table.posicao_qualquer(&row),
+        };
+        match existente {
+            None => {
+                check_fks_linha(db, table, chave, &row, &[])?;
+                check_primary_key(table, &HashSet::new(), &row)?;
+                let vazios =
+                    vec![HashSet::new(); table.indexes().iter().filter(|i| i.unique).count()];
+                check_unique_indexes(table, &vazios, &row)?;
+                let pos = table.rows().len();
+                db.table_mut(table_name, path)?.append(vec![row.clone()]);
+                tocadas.insert(pos);
+                n += 1;
+                if retorno {
+                    afetadas.push(row);
+                }
+            }
+            Some(_) if ctx.fazer_nada => {}
+            Some(pos) => {
+                if tocadas.contains(&pos) {
+                    return Err(Error::new(
+                        sqlstate::CARDINALITY_VIOLATION,
+                        "ON CONFLICT DO UPDATE command cannot affect row a second time",
+                    ));
+                }
+                let antiga = table.rows()[pos].clone();
+                let nova = nova_linha(&antiga, &row, ctx)?;
+                let novas = vec![(pos, nova.clone())];
+                check_updated_keys(table, &novas)?;
+                check_updated_unique(table, &novas)?;
+                check_fks_linha(db, table, chave, &nova, &[])?;
+                check_chave_pai_atualizada(db, &ctx.referentes, &antiga, &nova)?;
+                db.table_mut(table_name, path)?.replace(novas);
+                tocadas.insert(pos);
+                n += 1;
+                if retorno {
+                    afetadas.push(nova);
+                }
+            }
+        }
+    }
+    Ok((n, afetadas))
+}
+
+/// Linha que o `DO UPDATE SET` produz: as expressões leem a linha existente e a proposta.
+fn nova_linha(antiga: &[Value], proposta: &[Value], ctx: &ContextoConflito) -> Result<Vec<Value>> {
+    let mut combinada = antiga.to_vec();
+    combinada.extend_from_slice(proposta);
+    let mut nova = antiga.to_vec();
+    for (alvo, e) in &ctx.sets {
+        let v = eval(e, &combinada, &ctx.combinadas)?;
+        nova[*alvo] = assign_value(&ctx.colunas[*alvo], &ctx.nome_tabela, v)?;
+    }
+    Ok(nova)
+}
+
+fn colunas_combinadas(colunas: &[Column]) -> Vec<Column> {
+    let mut out = colunas.to_vec();
+    out.extend(colunas.iter().map(|c| {
+        let mut excluida = c.clone();
+        excluida.name = format!("excluded.{}", c.name);
+        excluida
+    }));
+    out
+}
+
+fn resolve_set(table: &Table, coluna: &str, e: &Expr) -> Result<(usize, Expr)> {
+    let i = table.column_index(coluna).ok_or_else(|| {
+        Error::new(
+            sqlstate::UNDEFINED_COLUMN,
+            format!(
+                "column \"{coluna}\" of relation \"{}\" does not exist",
+                table.name
+            ),
+        )
+    })?;
+    Ok((i, e.clone()))
+}
+
+/// Colunas do alvo de `ON CONFLICT`. Precisa casar com uma chave única, como no Postgres.
+fn colunas_do_alvo(table: &Table, nomes: &[String]) -> Result<Vec<usize>> {
+    let idx = nomes
+        .iter()
+        .map(|n| {
+            table.column_index(n).ok_or_else(|| {
+                Error::new(
+                    sqlstate::UNDEFINED_COLUMN,
+                    format!("column \"{n}\" does not exist"),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !table.tem_unicidade(&idx) {
+        return Err(Error::new(
+            sqlstate::INVALID_COLUMN_REFERENCE,
+            "there is no unique or exclusion constraint matching the ON CONFLICT specification",
+        ));
+    }
+    Ok(idx)
 }
 
 /// Apaga as linhas que casam com o filtro. Devolve quantas foram apagadas.
@@ -678,8 +916,17 @@ fn returning(
             table,
             columns,
             rows,
+            on_conflict,
         } => {
-            let (n, l) = insert(db, session, &table, columns.as_deref(), rows, true)?;
+            let (n, l) = insert(
+                db,
+                session,
+                &table,
+                columns.as_deref(),
+                rows,
+                on_conflict.as_ref(),
+                true,
+            )?;
             (format!("INSERT 0 {n}"), l)
         }
         Statement::Update {

@@ -71,6 +71,7 @@ fn update_com_bind_coage_o_valor_para_o_tipo_da_coluna() {
                 Expr::Literal(Value::Text("a".into())),
                 Expr::Literal(Value::Float8(0.5)),
             ]],
+            on_conflict: None,
         },
     )
     .unwrap();

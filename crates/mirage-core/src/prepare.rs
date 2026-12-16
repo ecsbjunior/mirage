@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::catalog::{Database, Table};
 use crate::error::{Error, Result, sqlstate};
-use crate::plan::{Expr, SelectItem, Statement, for_each_expr_mut};
+use crate::plan::{ConflictAction, Expr, SelectItem, Statement, for_each_expr_mut};
 use crate::session::Session;
 use crate::types::{DataType, Value};
 
@@ -65,6 +65,7 @@ pub fn prepare(
             table: name,
             columns,
             rows,
+            on_conflict,
         } => {
             let table = db.table(name, path)?;
             let targets: Vec<Option<DataType>> = match columns {
@@ -77,6 +78,14 @@ pub fn prepare(
             for row in rows {
                 for (i, e) in row.iter().enumerate() {
                     inf.walk(e, None, targets.get(i).copied().flatten());
+                }
+            }
+            if let Some(ConflictAction::DoUpdate(atribuicoes)) =
+                on_conflict.as_ref().map(|c| &c.action)
+            {
+                for (col, e) in atribuicoes {
+                    let ty = table.column_index(col).map(|i| table.columns[i].ty);
+                    inf.walk(e, Some(table), ty);
                 }
             }
         }

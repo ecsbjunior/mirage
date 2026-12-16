@@ -60,6 +60,23 @@ pub enum Expr {
     },
 }
 
+/// `ON CONFLICT` de um INSERT.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnConflict {
+    /// Colunas do árbitro. `None` só vale com `DO NOTHING`: conflita com qualquer chave única.
+    pub target: Option<Vec<String>>,
+    pub action: ConflictAction,
+}
+
+/// O que fazer quando a linha proposta conflita com uma existente.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConflictAction {
+    DoNothing,
+    /// `DO UPDATE SET`. Em cada expressão, `excluded.c` é a coluna `"excluded.c"` (a linha
+    /// proposta), e `c` é a coluna da linha existente.
+    DoUpdate(Vec<(String, Expr)>),
+}
+
 /// Operadores aritméticos suportados: `+` e `-`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArithOp {
@@ -195,6 +212,8 @@ pub enum Statement {
         columns: Option<Vec<String>>,
         /// Expressões por linha; são avaliadas antes de qualquer escrita.
         rows: Vec<Vec<Expr>>,
+        /// `ON CONFLICT`, se houver.
+        on_conflict: Option<OnConflict>,
     },
     Select(Select),
     /// `UPDATE t SET c = expr [, ...] [WHERE ...]`. Os valores de SET são avaliados sobre a linha antiga.
@@ -287,9 +306,20 @@ pub(crate) fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Exp
                 f(e);
             }
         }
-        Statement::Insert { rows, .. } => {
+        Statement::Insert {
+            rows, on_conflict, ..
+        } => {
             for row in rows {
                 for e in row {
+                    f(e);
+                }
+            }
+            if let Some(OnConflict {
+                action: ConflictAction::DoUpdate(atribuicoes),
+                ..
+            }) = on_conflict
+            {
+                for (_, e) in atribuicoes {
                     f(e);
                 }
             }

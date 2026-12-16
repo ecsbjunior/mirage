@@ -1,0 +1,125 @@
+# INSERT ... ON CONFLICT: alvo, DO NOTHING, DO UPDATE com excluded, erros de árbitro e
+# atomicidade do comando. Conferido contra o PostgreSQL 17.
+# limpar: oc_t, oc_c, oc_n
+
+statement ok
+CREATE TABLE oc_t (id int4 PRIMARY KEY, nome text UNIQUE, q bigint NOT NULL);
+
+statement ok
+INSERT INTO oc_t VALUES (1, 'a', 10), (2, 'b', 20);
+
+# DO NOTHING no alvo: a linha que conflita é pulada.
+statement ok
+INSERT INTO oc_t VALUES (1, 'z', 99) ON CONFLICT (id) DO NOTHING;
+
+query IT
+SELECT id, nome FROM oc_t ORDER BY id
+----
+1	a
+2	b
+
+# DO UPDATE com excluded: a linha proposta substitui a quantidade.
+statement ok
+INSERT INTO oc_t VALUES (2, 'b', 5) ON CONFLICT (id) DO UPDATE SET q = excluded.q;
+
+query I
+SELECT q FROM oc_t WHERE id = 2
+----
+5
+
+# A coluna da linha existente soma com a proposta.
+statement ok
+INSERT INTO oc_t VALUES (2, 'b', 7) ON CONFLICT (id) DO UPDATE SET q = oc_t.q + excluded.q;
+
+query I
+SELECT q FROM oc_t WHERE id = 2
+----
+12
+
+# Linha nova passa normalmente pelo ON CONFLICT.
+statement ok
+INSERT INTO oc_t VALUES (3, 'c', 30) ON CONFLICT (id) DO UPDATE SET q = excluded.q;
+
+query I
+SELECT count(*) FROM oc_t
+----
+3
+
+# Alvo que não é chave única: 42P10.
+statement error 42P10
+INSERT INTO oc_t VALUES (4, 'd', 1) ON CONFLICT (q) DO NOTHING;
+
+# DO UPDATE sem alvo: 42601.
+statement error 42601
+INSERT INTO oc_t VALUES (4, 'd', 1) ON CONFLICT DO UPDATE SET q = 2;
+
+# Conflito em outra chave única (nome), fora do alvo (id): não é suprimido, dá 23505.
+statement error 23505
+INSERT INTO oc_t VALUES (9, 'a', 1) ON CONFLICT (id) DO UPDATE SET q = excluded.q;
+
+# DO NOTHING sem alvo pula qualquer chave única.
+statement ok
+INSERT INTO oc_t VALUES (9, 'a', 1) ON CONFLICT DO NOTHING;
+
+query I
+SELECT count(*) FROM oc_t WHERE id = 9
+----
+0
+
+# Duas linhas propostas batendo na mesma linha existente: 21000.
+statement error 21000
+INSERT INTO oc_t VALUES (1, 'x', 1), (1, 'y', 2) ON CONFLICT (id) DO UPDATE SET q = excluded.q;
+
+# Atomicidade: a primeira linha é nova, a segunda viola nome. Nada entra.
+statement error 23505
+INSERT INTO oc_t VALUES (7, 'g', 1), (8, 'a', 2) ON CONFLICT (id) DO UPDATE SET q = excluded.q;
+
+query I
+SELECT count(*) FROM oc_t WHERE id = 7
+----
+0
+
+# Chave composta, como o estoque do Nimbus: (empresa, produto, local).
+statement ok
+CREATE TABLE oc_c (empresa int4, produto int4, local int4, quantidade bigint NOT NULL, UNIQUE (empresa, produto, local));
+
+statement ok
+INSERT INTO oc_c VALUES (1, 1, 1, 5);
+
+statement ok
+INSERT INTO oc_c VALUES (1, 1, 1, 3) ON CONFLICT (empresa, produto, local) DO UPDATE SET quantidade = oc_c.quantidade + excluded.quantidade;
+
+query I
+SELECT quantidade FROM oc_c
+----
+8
+
+# Ordem das colunas do alvo não importa.
+statement ok
+INSERT INTO oc_c VALUES (1, 1, 1, 2) ON CONFLICT (local, empresa, produto) DO UPDATE SET quantidade = excluded.quantidade;
+
+query I
+SELECT quantidade FROM oc_c
+----
+2
+
+# NULL no árbitro nunca conflita.
+statement ok
+CREATE TABLE oc_n (id int4, codigo int4 UNIQUE);
+
+statement ok
+INSERT INTO oc_n VALUES (1, NULL), (2, NULL) ON CONFLICT (codigo) DO NOTHING;
+
+query I
+SELECT count(*) FROM oc_n
+----
+2
+
+statement ok
+DROP TABLE oc_n;
+
+statement ok
+DROP TABLE oc_c;
+
+statement ok
+DROP TABLE oc_t;

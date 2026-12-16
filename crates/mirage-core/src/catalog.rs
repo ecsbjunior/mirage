@@ -302,6 +302,43 @@ impl Table {
         })
     }
 
+    /// Posição da linha com estes valores nas colunas `cols`, pela chave primária ou por um
+    /// índice único com exatamente essas colunas. Valor nulo nunca casa.
+    pub(crate) fn posicao_de(&self, cols: &[usize], valores: &[Value]) -> Option<usize> {
+        if let [c] = cols
+            && self.pk_column() == Some(*c)
+        {
+            return IndexKey::stored(&valores[0]).and_then(|k| self.pk_lookup(&k));
+        }
+        let idx = self
+            .indexes
+            .iter()
+            .find(|i| i.unique && mesmas_colunas(&i.cols, cols))?;
+        let chave: Option<Vec<IndexKey>> = idx
+            .cols
+            .iter()
+            .map(|c| {
+                let p = cols.iter().position(|x| x == c)?;
+                IndexKey::stored(&valores[p])
+            })
+            .collect();
+        idx.holds(&chave?)
+    }
+
+    /// Posição da linha que conflita com `row` em alguma chave única (chave primária ou índice).
+    pub(crate) fn posicao_qualquer(&self, row: &[Value]) -> Option<usize> {
+        if let Some(c) = self.pk_column()
+            && let Some(k) = IndexKey::stored(&row[c])
+            && let Some(p) = self.pk_lookup(&k)
+        {
+            return Some(p);
+        }
+        self.indexes
+            .iter()
+            .filter(|i| i.unique)
+            .find_map(|i| i.key_of(row).and_then(|k| i.holds(&k)))
+    }
+
     /// Estas colunas formam a chave primária ou um índice único (é o que a chave estrangeira pede).
     pub(crate) fn tem_unicidade(&self, cols: &[usize]) -> bool {
         self.pk_column().is_some_and(|p| mesmas_colunas(&[p], cols))

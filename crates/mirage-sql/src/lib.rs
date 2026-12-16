@@ -3,8 +3,8 @@
 use mirage_core::catalog::{Column, ColumnDefault, TableName};
 use mirage_core::error::sqlstate;
 use mirage_core::plan::{
-    Acao, AggFunc, AlterOp, ArithOp, Expr, ForeignKeySpec, OrderBy, Select, SelectItem, Statement,
-    UniqueSpec,
+    Acao, AggFunc, AlterOp, ArithOp, ConflictAction, Expr, ForeignKeySpec, OnConflict, OrderBy,
+    Select, SelectItem, Statement, UniqueSpec,
 };
 use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
 use sqlparser::ast::{
@@ -366,11 +366,17 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             Ok(Statement::Rollback)
         }
         S::Insert(ins) => {
-            if ins.on.is_some() || ins.or.is_some() || ins.replace_into {
-                return unsupported("INSERT com ON CONFLICT");
+            if ins.or.is_some() || ins.replace_into {
+                return unsupported("INSERT com OR ou REPLACE INTO");
             }
             let TableObject::TableName(name) = &ins.table else {
                 return unsupported("INSERT em função ou subconsulta de tabela");
+            };
+            let tabela = table_name(name)?;
+            let on_conflict = match &ins.on {
+                None => None,
+                Some(ast::OnInsert::OnConflict(oc)) => Some(on_conflict(oc, &tabela)?),
+                Some(_) => return unsupported("INSERT ... ON DUPLICATE KEY UPDATE"),
             };
             let columns = if ins.columns.is_empty() {
                 None
@@ -401,9 +407,10 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 .collect::<Result<Vec<_>>>()?;
             with_returning(
                 Statement::Insert {
-                    table: table_name(name)?,
+                    table: tabela,
                     columns,
                     rows,
+                    on_conflict,
                 },
                 ins.returning.as_deref(),
             )
@@ -726,6 +733,75 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
 }
 
 /// Valor de `VALUES` de INSERT. `DEFAULT` sem aspas é a palavra reservada, não um nome.
+/// `ON CONFLICT` do INSERT. Sem `WHERE` no alvo, sem `ON CONSTRAINT` e sem `WHERE` no `DO UPDATE`.
+fn on_conflict(oc: &ast::OnConflict, tabela: &TableName) -> Result<OnConflict> {
+    let target = match &oc.conflict_target {
+        None => None,
+        Some(ast::ConflictTarget::Columns {
+            columns,
+            predicate: None,
+        }) => Some(columns.iter().map(ident_name).collect()),
+        Some(ast::ConflictTarget::Columns {
+            predicate: Some(_), ..
+        }) => return unsupported("ON CONFLICT com WHERE no alvo (índice parcial)"),
+        Some(ast::ConflictTarget::OnConstraint(_)) => {
+            return unsupported("ON CONFLICT ON CONSTRAINT");
+        }
+    };
+    let action = match &oc.action {
+        ast::OnConflictAction::DoNothing => ConflictAction::DoNothing,
+        ast::OnConflictAction::DoUpdate(du) => {
+            if du.selection.is_some() {
+                return unsupported("ON CONFLICT DO UPDATE com WHERE");
+            }
+            let mut atribuicoes: Vec<(String, Expr)> = Vec::with_capacity(du.assignments.len());
+            for a in &du.assignments {
+                let ast::AssignmentTarget::ColumnName(name) = &a.target else {
+                    return unsupported("SET com lista de colunas entre parênteses");
+                };
+                let col = single_name(name)?;
+                if atribuicoes.iter().any(|(c, _)| c == &col) {
+                    return Err(Error::new(
+                        sqlstate::SYNTAX_ERROR,
+                        format!("multiple assignments to same column \"{col}\""),
+                    ));
+                }
+                let value = reescrever_conflito(&a.value, tabela)?;
+                atribuicoes.push((col, insert_value(&value)?));
+            }
+            ConflictAction::DoUpdate(atribuicoes)
+        }
+    };
+    Ok(OnConflict { target, action })
+}
+
+/// Em `DO UPDATE`, `excluded.c` vira a coluna `excluded.c` (a linha proposta), e `tabela.c` vira
+/// `c`, a coluna da linha existente. Outra tabela é recusada.
+fn reescrever_conflito(e: &ast::Expr, tabela: &TableName) -> Result<ast::Expr> {
+    let mut e = e.clone();
+    let mut outra_tabela = false;
+    let _ = sqlparser::ast::visit_expressions_mut(&mut e, |x: &mut ast::Expr| {
+        if let ast::Expr::CompoundIdentifier(partes) = x
+            && partes.len() == 2
+        {
+            let q = ident_name(&partes[0]);
+            if q == "excluded" {
+                let c = ident_name(&partes[1]);
+                *x = ast::Expr::Identifier(ast::Ident::with_quote('"', format!("excluded.{c}")));
+            } else if q == tabela.name {
+                *x = ast::Expr::Identifier(partes[1].clone());
+            } else {
+                outra_tabela = true;
+            }
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
+    if outra_tabela {
+        return unsupported("referência a outra tabela em ON CONFLICT");
+    }
+    Ok(e)
+}
+
 fn insert_value(e: &ast::Expr) -> Result<Expr> {
     match e {
         ast::Expr::Identifier(id)

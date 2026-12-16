@@ -30,6 +30,7 @@ fn insert(rows: Vec<Vec<Value>>) -> Statement {
         table: TableName::unqualified("usuarios"),
         columns: None,
         rows,
+        on_conflict: None,
     }
 }
 
@@ -271,6 +272,7 @@ fn insert_com_lista_de_colunas_preenche_null() {
             table: TableName::unqualified("usuarios"),
             columns: Some(vec!["id".into()]),
             rows: vec![vec![Expr::Literal(Value::Int4(7))]],
+            on_conflict: None,
         },
     )
     .unwrap();
@@ -496,6 +498,7 @@ fn inserir(
         table: TableName::unqualified(nome),
         columns: None,
         rows,
+        on_conflict: None,
     };
     execute(db, s, stmt).map(|_| ()).map_err(|e| e.code())
 }
@@ -614,6 +617,7 @@ fn chave_serial_avanca_e_detecta_duplicata_manual() {
         table: TableName::unqualified("s"),
         columns: Some(vec!["n".into()]),
         rows: vec![vec![Expr::Literal(text(nome))]],
+        on_conflict: None,
     };
     execute(&mut db, &mut s, ins("a")).unwrap();
     execute(&mut db, &mut s, ins("b")).unwrap();
