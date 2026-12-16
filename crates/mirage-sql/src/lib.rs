@@ -542,6 +542,18 @@ fn normalizar_alias(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Re
         }
         std::ops::ControlFlow::<()>::Continue(())
     };
+    // `alias.*` vira `*`: com uma tabela só, é a mesma coisa.
+    for item in s.projection.iter_mut() {
+        if let AstSelectItem::QualifiedWildcard(
+            ast::SelectItemQualifiedWildcardKind::ObjectName(nome),
+            opcoes,
+        ) = item
+            && let [ObjectNamePart::Identifier(q)] = nome.0.as_slice()
+            && qualificadores.contains(&ident_name(q))
+        {
+            *item = AstSelectItem::Wildcard(opcoes.clone());
+        }
+    }
     let _ = sqlparser::ast::visit_expressions_mut(s, reescrever);
     let _ = sqlparser::ast::visit_expressions_mut(ordem, reescrever);
     Ok(())

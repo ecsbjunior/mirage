@@ -19,6 +19,12 @@ SELECT y.nome FROM al_a y WHERE y.id = 3
 ----
 tres
 
+# Coringa qualificado: alias.* e nome.*.
+query IT
+SELECT x.* FROM al_a x WHERE x.id = 1
+----
+1	um	10
+
 # Smallint: limites inclusivos e fora da faixa com 22003.
 statement ok
 INSERT INTO al_a VALUES (5, 'cinco', -32768), (6, 'seis', 32767);
