@@ -21,7 +21,12 @@ declare module './binding' {
     /** Executa SQL e devolve o último resultado. Lança um Error cuja `code` é o SQLSTATE. */
     query(sql: string, params?: unknown[] | null): QueryResult;
     /** knex ligado a este banco em memória. Chame `knex.destroy()` ao final. */
-    createKnex(config?: Omit<Knex.Config, 'client' | 'connection'>): Knex;
+    createKnex(
+      config?: Omit<Knex.Config, 'client' | 'connection' | 'conversores'> & {
+        /** Conversores por OID, como `pg.types.setTypeParser`. Só desta instância. */
+        conversores?: Record<number, (valor: string) => unknown>;
+      },
+    ): Knex;
   }
   interface MirageSession {
     query(sql: string, params?: unknown[] | null): QueryResult;

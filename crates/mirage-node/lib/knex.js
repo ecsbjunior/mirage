@@ -110,8 +110,26 @@ function erroDoBinding(e) {
   return err;
 }
 
+/**
+ * Conversores por OID, como `pg.types.setTypeParser`. `NULL` não passa pelo conversor.
+ * Um OID sem conversor deixa o valor como está.
+ */
+function aplicarConversores(rows, fields, conversores) {
+  const campos = fields.filter((f) => Object.prototype.hasOwnProperty.call(conversores, f.dataTypeID));
+  if (campos.length === 0) return rows;
+  return rows.map((linha) => {
+    const nova = { ...linha };
+    for (const f of campos) {
+      if (nova[f.name] !== null && nova[f.name] !== undefined) {
+        nova[f.name] = conversores[f.dataTypeID](nova[f.name]);
+      }
+    }
+    return nova;
+  });
+}
+
 /** Resultado no formato do `pg`, a partir da resposta de `session.query`. */
-function resultadoDoPg(resp) {
+function resultadoDoPg(resp, conversores = {}) {
   const match = TAG.exec(resp.command || '');
   let command = null;
   let rowCount = null;
@@ -134,10 +152,15 @@ function resultadoDoPg(resp) {
     dataTypeModifier: -1,
     format: 'text',
   }));
-  return { command, rowCount, oid, rows: converterDatas(converterJsonb(resp.rows, fields), fields), fields };
+  const rows = aplicarConversores(
+    converterDatas(converterJsonb(resp.rows, fields), fields),
+    fields,
+    conversores,
+  );
+  return { command, rowCount, oid, rows, fields };
 }
 
-function criarDriver(mirage) {
+function criarDriver(mirage, conversores = {}) {
   class Client extends EventEmitter {
     constructor(settings) {
       super();
@@ -223,7 +246,7 @@ function criarDriver(mirage) {
       } catch (e) {
         throw erroDoBinding(e);
       }
-      return { ok: resultadoDoPg(resp) };
+      return { ok: resultadoDoPg(resp, conversores) };
     }
   }
 
@@ -234,10 +257,10 @@ function criarDriver(mirage) {
  * Cliente do knex que usa o driver em memória de `mirage`. Carrega o knex só quando é chamado,
  * então `require('mirage')` sozinho não puxa o knex. Ver ADR 0003, decisão 2.
  */
-function criarClienteKnex(mirage) {
+function criarClienteKnex(mirage, conversores = {}) {
   // Caminho interno do knex: ver o item "Plano B" do ADR 0003 se ele fechar esse caminho.
   const ClientePG = require('knex/lib/dialects/postgres');
-  const { Client } = criarDriver(mirage);
+  const { Client } = criarDriver(mirage, conversores);
 
   class MirageKnexClient extends ClientePG {
     _driver() {

@@ -60,3 +60,45 @@ test('sem pg no processo', async () => {
     false,
   );
 });
+
+// `conversores` do createKnex: como `pg.types.setTypeParser`, por instância.
+test('conversores por OID: int8 vira número, NULL não passa pelo conversor', async () => {
+  const m = new Mirage();
+  const knex = m.createKnex({ conversores: { 20: (v) => parseInt(v, 10) } });
+  try {
+    await knex.schema.createTable('conv', (t) => {
+      t.integer('id');
+      t.bigInteger('valor').nullable();
+      t.text('texto').nullable();
+    });
+    await knex('conv').insert([
+      { id: 1, valor: 12, texto: '12' },
+      { id: 2, valor: null, texto: null },
+    ]);
+    const linhas = await knex('conv').orderBy('id');
+    assert.equal(linhas[0].valor, 12);
+    assert.equal(typeof linhas[0].valor, 'number');
+    assert.equal(linhas[0].texto, '12');
+    assert.equal(linhas[1].valor, null);
+  } finally {
+    await knex.destroy();
+  }
+});
+
+test('conversores: sem a opção, int8 continua texto como antes', async () => {
+  const knex = new Mirage().createKnex();
+  try {
+    await knex.schema.createTable('conv', (t) => t.bigInteger('valor'));
+    await knex('conv').insert({ valor: 7 });
+    const [linha] = await knex('conv');
+    assert.equal(linha.valor, '7');
+  } finally {
+    await knex.destroy();
+  }
+});
+
+test('conversores: chave que não é OID ou valor que não é função dá TypeError', () => {
+  const m = new Mirage();
+  assert.throws(() => m.createKnex({ conversores: { abc: (v) => v } }), TypeError);
+  assert.throws(() => m.createKnex({ conversores: { 20: 'parseInt' } }), TypeError);
+});
