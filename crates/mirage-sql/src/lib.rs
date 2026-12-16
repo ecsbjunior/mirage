@@ -763,6 +763,32 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
                 all
             }
         }
+        // `x BETWEEN a AND b` é `x >= a AND x <= b`, com NOT quando negado. Com três valores,
+        // a lógica de NULL é a mesma do AND, como no Postgres.
+        E::Between {
+            expr: value,
+            negated,
+            low,
+            high,
+        } => {
+            let v = expr(value)?;
+            let ge = Expr::Compare {
+                op: CmpOp::GtEq,
+                left: Box::new(v.clone()),
+                right: Box::new(expr(low)?),
+            };
+            let le = Expr::Compare {
+                op: CmpOp::LtEq,
+                left: Box::new(v),
+                right: Box::new(expr(high)?),
+            };
+            let entre = Expr::And(Box::new(ge), Box::new(le));
+            if *negated {
+                Expr::Not(Box::new(entre))
+            } else {
+                entre
+            }
+        }
         E::IsNull(inner) => Expr::IsNull {
             expr: Box::new(expr(inner)?),
             negated: false,

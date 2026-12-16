@@ -1,0 +1,63 @@
+# BETWEEN e NOT BETWEEN: limites incluídos, NULL no valor e nos limites, texto e timestamp
+# com literal convertido, e BETWEEN dentro de JOIN. Conferido contra o PostgreSQL 17.
+# limpar: bt, bd
+
+statement ok
+CREATE TABLE bt (id int4 PRIMARY KEY, v int4, s text);
+
+statement ok
+INSERT INTO bt VALUES (1, 1, 'a'), (2, 5, 'c'), (3, 10, 'e'), (4, NULL, NULL), (5, 7, 'g');
+
+# Limites incluídos.
+query I
+SELECT id FROM bt WHERE v BETWEEN 5 AND 10 ORDER BY id
+----
+2
+3
+5
+
+# NOT BETWEEN; a linha com NULL não entra nem no BETWEEN nem no NOT BETWEEN.
+query I
+SELECT id FROM bt WHERE v NOT BETWEEN 5 AND 10 ORDER BY id
+----
+1
+
+# Texto.
+query T
+SELECT s FROM bt WHERE s BETWEEN 'b' AND 'f' ORDER BY id
+----
+c
+e
+
+# Limite NULL: o resultado é desconhecido, então nenhuma linha passa.
+query I
+SELECT id FROM bt WHERE v BETWEEN NULL AND 10 ORDER BY id
+----
+
+# NOT BETWEEN com limite NULL: só passa quando o outro lado da conjunção é falso.
+query I
+SELECT id FROM bt WHERE v NOT BETWEEN NULL AND 3 ORDER BY id
+----
+2
+3
+5
+
+statement ok
+CREATE TABLE bd (id int4, d timestamp);
+
+statement ok
+INSERT INTO bd VALUES (1, '2026-03-01 10:00'), (2, '2026-06-01 00:00'), (3, '2027-01-01 00:00');
+
+# Limites de data como texto literal.
+query I
+SELECT id FROM bd WHERE d BETWEEN '2026-01-01' AND '2026-12-31' ORDER BY id
+----
+1
+2
+
+# BETWEEN dentro de um JOIN.
+query I
+SELECT b.id FROM bt b JOIN bt c ON c.id = b.id + 1 WHERE b.v BETWEEN 1 AND 6 ORDER BY b.id
+----
+1
+2

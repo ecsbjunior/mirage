@@ -383,5 +383,24 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         .select('a.nome', 'b.valor');
       assert.deepEqual(comParamNoOn, [{ nome: 'x', valor: 7 }]);
     });
+
+    test('whereBetween com datas e números pelo knex', async () => {
+      await knex.schema.createTable('bw', (t) => {
+        t.integer('id');
+        t.timestamp('quando');
+        t.integer('valor');
+      });
+      await knex('bw').insert([
+        { id: 1, quando: new Date('2026-03-01T10:00:00Z'), valor: 3 },
+        { id: 2, quando: new Date('2026-06-01T00:00:00Z'), valor: 8 },
+        { id: 3, quando: new Date('2027-01-01T00:00:00Z'), valor: 12 },
+      ]);
+      const porData = await knex('bw')
+        .whereBetween('quando', [new Date('2026-01-01T00:00:00Z'), new Date('2026-12-31T23:59:59Z')])
+        .orderBy('id');
+      assert.deepEqual(porData.map((r) => r.id), [1, 2]);
+      const fora = await knex('bw').whereNotBetween('valor', [4, 10]).orderBy('id');
+      assert.deepEqual(fora.map((r) => r.id), [1, 3]);
+    });
   });
 }
