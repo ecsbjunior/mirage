@@ -275,6 +275,17 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       await knex.schema.dropTable('tmp_uuid');
     });
 
+    test('jsonb: objeto entra e sai como objeto', async () => {
+      await knex.schema.createTable('tmp_json', (t) => {
+        t.integer('id').primary();
+        t.jsonb('doc').nullable();
+      });
+      await knex('tmp_json').insert({ id: 1, doc: { b: 1, a: [1, 2], nome: 'é' } });
+      const [linha] = await knex('tmp_json').where('id', 1);
+      assert.deepEqual(linha.doc, { a: [1, 2], b: 1, nome: 'é' });
+      await knex.schema.dropTable('tmp_json');
+    });
+
     test('onConflict com merge e ignore pelo knex', async () => {
       await knex.schema.createTable('tmp_upsert', (t) => {
         t.integer('empresa');

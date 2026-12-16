@@ -154,6 +154,7 @@ fn sample_values(types: &[DataType]) -> Vec<Value> {
             DataType::Timestamp => Value::Timestamp(0),
             DataType::TimestampTz => Value::TimestampTz(0),
             DataType::Uuid => Value::Uuid([0; 16]),
+            DataType::Jsonb => Value::Text("null".to_owned()),
         })
         .collect()
 }
@@ -192,6 +193,32 @@ fn decode_param(portal: &Portal<Stmt>, idx: usize, ty: DataType) -> PgWireResult
         DataType::Bool => portal
             .parameter::<bool>(idx, &pg)
             .map(|v| v.map_or(Value::Null, Value::Bool)),
+        // Binário do jsonb: um byte de versão (1) e o texto. Texto: o mesmo que a coluna aceitaria.
+        DataType::Jsonb => {
+            if portal.parameter_format.is_binary(idx) {
+                match portal.parameter::<Vec<u8>>(idx, &Type::BYTEA)? {
+                    None => Ok(Value::Null),
+                    Some(bytes) => match bytes.split_first() {
+                        Some((1, resto)) => match std::str::from_utf8(resto) {
+                            Ok(s) => return Value::from_text(ty, s).map_err(|e| user_error(&e)),
+                            Err(_) => Err(user_error(&Error::new(
+                                mirage_core::error::sqlstate::INVALID_TEXT_REPRESENTATION,
+                                "invalid binary jsonb",
+                            ))),
+                        },
+                        _ => Err(user_error(&Error::new(
+                            mirage_core::error::sqlstate::INVALID_TEXT_REPRESENTATION,
+                            "unsupported jsonb binary version",
+                        ))),
+                    },
+                }
+            } else {
+                match portal.parameter::<String>(idx, &Type::TEXT)? {
+                    None => Ok(Value::Null),
+                    Some(s) => return Value::from_text(ty, &s).map_err(|e| user_error(&e)),
+                }
+            }
+        }
         // Binário do uuid: 16 bytes. Texto: o mesmo que a coluna aceitaria.
         DataType::Uuid => {
             if portal.parameter_format.is_binary(idx) {

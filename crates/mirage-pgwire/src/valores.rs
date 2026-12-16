@@ -22,6 +22,7 @@ pub fn pg_type(ty: DataType) -> (Type, i16) {
         DataType::Timestamp => (Type::TIMESTAMP, 8),
         DataType::TimestampTz => (Type::TIMESTAMPTZ, 8),
         DataType::Uuid => (Type::UUID, 16),
+        DataType::Jsonb => (Type::JSONB, -1),
     }
 }
 
@@ -37,6 +38,7 @@ pub fn data_type_of(oid: &Type) -> Option<DataType> {
         DataType::Timestamp,
         DataType::TimestampTz,
         DataType::Uuid,
+        DataType::Jsonb,
     ]
     .into_iter()
     .find(|ty| pg_type(*ty).0 == *oid)
@@ -84,6 +86,12 @@ fn encode_binary(
         Value::Int4(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
         Value::Int8(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
         Value::Float8(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
+        // Binário do jsonb: um byte de versão (1) seguido do texto.
+        Value::Text(v) if *ty == Type::JSONB => {
+            let mut bytes = vec![1u8];
+            bytes.extend_from_slice(v.as_bytes());
+            encoder.encode_field_with_type_and_format(&Some(bytes), ty, bin, opts)
+        }
         Value::Text(v) => {
             encoder.encode_field_with_type_and_format(&Some(v.clone()), ty, bin, opts)
         }

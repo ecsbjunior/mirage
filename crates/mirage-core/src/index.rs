@@ -74,6 +74,8 @@ impl IndexKey {
             (Value::Text(s), DataType::Text) => Probe::Key(IndexKey::Text(s.clone())),
             (Value::Bool(b), DataType::Bool) => Probe::Key(IndexKey::Bool(*b)),
             (Value::Uuid(b), DataType::Uuid) => Probe::Key(IndexKey::Uuid(*b)),
+            // `jsonb` guarda o texto canônico, então a igualdade de texto é a igualdade do valor.
+            (Value::Text(s), DataType::Jsonb) => Probe::Key(IndexKey::Text(s.clone())),
             (
                 Value::Timestamp(us) | Value::TimestampTz(us),
                 DataType::Timestamp | DataType::TimestampTz,

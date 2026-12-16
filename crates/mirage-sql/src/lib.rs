@@ -1098,6 +1098,7 @@ fn data_type(t: &ast::DataType) -> Result<DataType> {
         T::Text => DataType::Text,
         T::Bool | T::Boolean => DataType::Bool,
         T::Uuid => DataType::Uuid,
+        T::JSONB => DataType::Jsonb,
         T::SmallInt(_) | T::Int2(_) => DataType::Int2,
         T::Timestamp(precisao, fuso) => {
             if precisao.is_some() {

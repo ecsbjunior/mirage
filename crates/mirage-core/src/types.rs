@@ -18,6 +18,8 @@ pub enum DataType {
     TimestampTz,
     /// `uuid`: 16 bytes, comparados byte a byte, como o Postgres.
     Uuid,
+    /// `jsonb`: guardado como texto canônico (ver `jsonb.rs`).
+    Jsonb,
 }
 
 impl DataType {
@@ -33,6 +35,7 @@ impl DataType {
             DataType::Timestamp => "timestamp without time zone",
             DataType::TimestampTz => "timestamp with time zone",
             DataType::Uuid => "uuid",
+            DataType::Jsonb => "jsonb",
         }
     }
 }
@@ -98,6 +101,7 @@ impl Value {
             (v @ Value::Bool(_), DataType::Bool) => Ok(v),
 
             (v @ Value::Uuid(_), DataType::Uuid) => Ok(v),
+            (Value::Text(s), DataType::Jsonb) => crate::jsonb::canonico(&s).map(Value::Text),
             (Value::Text(s), DataType::Uuid) => match parse_uuid(&s) {
                 Some(bytes) => Ok(Value::Uuid(bytes)),
                 None => Err(Error::new(

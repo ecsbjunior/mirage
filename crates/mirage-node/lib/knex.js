@@ -30,6 +30,20 @@ function prepararValor(valor) {
 /** OIDs de data no `pg`: `timestamp` sem fuso e `timestamptz`. */
 const OID_TIMESTAMP = 1114;
 const OID_TIMESTAMPTZ = 1184;
+const OID_JSONB = 3802;
+
+/** `jsonb` vem como texto; o `pg` devolve o valor decodificado, então o shim faz o mesmo. */
+function converterJsonb(rows, fields) {
+  const jsons = fields.filter((f) => f.dataTypeID === OID_JSONB);
+  if (jsons.length === 0) return rows;
+  return rows.map((linha) => {
+    const nova = { ...linha };
+    for (const f of jsons) {
+      if (typeof nova[f.name] === 'string') nova[f.name] = JSON.parse(nova[f.name]);
+    }
+    return nova;
+  });
+}
 
 /**
  * `Date` como texto com a hora local e o deslocamento, igual ao `dateToString` do `pg`:
@@ -120,7 +134,7 @@ function resultadoDoPg(resp) {
     dataTypeModifier: -1,
     format: 'text',
   }));
-  return { command, rowCount, oid, rows: converterDatas(resp.rows, fields), fields };
+  return { command, rowCount, oid, rows: converterDatas(converterJsonb(resp.rows, fields), fields), fields };
 }
 
 function criarDriver(mirage) {
