@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{Error, Result, sqlstate};
@@ -136,6 +137,13 @@ impl Table {
             pk,
             indexes: Vec::new(),
         }
+    }
+
+    /// Tabela só de leitura, montada na hora (as views de `information_schema`).
+    fn com_linhas(name: &str, columns: Vec<Column>, rows: Vec<Vec<Value>>) -> Table {
+        let mut t = Table::new(name.to_owned(), columns);
+        t.rows = rows;
+        t
     }
 
     pub fn indexes(&self) -> &[Index] {
@@ -634,6 +642,78 @@ impl Database {
     pub fn table(&self, name: &TableName, search_path: &[String]) -> Result<&Table> {
         let (schema, table) = self.locate(name, search_path)?;
         Ok(&self.schemas[&schema].tables[&table])
+    }
+
+    /// Tabela para ler numa consulta. `information_schema.tables` e `information_schema.columns`
+    /// são montadas na hora a partir do catálogo, com o nome do banco da sessão em
+    /// `table_catalog`. As demais tabelas são as do banco, sem cópia.
+    pub fn table_to_read<'a>(
+        &'a self,
+        name: &TableName,
+        search_path: &[String],
+        database: &str,
+    ) -> Result<Cow<'a, Table>> {
+        if name.schema.as_deref() == Some("information_schema") {
+            match name.name.as_str() {
+                "tables" => return Ok(Cow::Owned(self.info_tables(database))),
+                "columns" => return Ok(Cow::Owned(self.info_columns(database))),
+                _ => {}
+            }
+        }
+        Ok(Cow::Borrowed(self.table(name, search_path)?))
+    }
+
+    fn info_tables(&self, database: &str) -> Table {
+        let colunas = vec![
+            Column::new("table_catalog", DataType::Text, false),
+            Column::new("table_schema", DataType::Text, false),
+            Column::new("table_name", DataType::Text, false),
+            Column::new("table_type", DataType::Text, false),
+        ];
+        let linhas = self
+            .schemas
+            .iter()
+            .flat_map(|(s, sc)| {
+                sc.tables.keys().map(move |t| {
+                    vec![
+                        Value::Text(database.to_owned()),
+                        Value::Text(s.clone()),
+                        Value::Text(t.clone()),
+                        Value::Text("BASE TABLE".to_owned()),
+                    ]
+                })
+            })
+            .collect();
+        Table::com_linhas("tables", colunas, linhas)
+    }
+
+    fn info_columns(&self, database: &str) -> Table {
+        let colunas = vec![
+            Column::new("table_catalog", DataType::Text, false),
+            Column::new("table_schema", DataType::Text, false),
+            Column::new("table_name", DataType::Text, false),
+            Column::new("column_name", DataType::Text, false),
+            Column::new("ordinal_position", DataType::Int4, false),
+            Column::new("is_nullable", DataType::Text, false),
+            Column::new("data_type", DataType::Text, false),
+        ];
+        let mut linhas = Vec::new();
+        for (s, sc) in &self.schemas {
+            for (t, tabela) in &sc.tables {
+                for (i, c) in tabela.columns.iter().enumerate() {
+                    linhas.push(vec![
+                        Value::Text(database.to_owned()),
+                        Value::Text(s.clone()),
+                        Value::Text(t.clone()),
+                        Value::Text(c.name.clone()),
+                        Value::Int4(i as i32 + 1),
+                        Value::Text(if c.not_null { "NO" } else { "YES" }.to_owned()),
+                        Value::Text(c.ty.name().to_owned()),
+                    ]);
+                }
+            }
+        }
+        Table::com_linhas("columns", colunas, linhas)
     }
 
     pub(crate) fn table_mut(

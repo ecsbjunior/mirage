@@ -279,10 +279,13 @@ pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Ve
     let db = session.visible(db);
     match stmt {
         Statement::Select(select) => {
-            let table = match &select.from {
-                Some(name) => Some(db.table(name, session.search_path())?),
+            let origem = match &select.from {
+                Some(name) => {
+                    Some(db.table_to_read(name, session.search_path(), session.database())?)
+                }
                 None => None,
             };
+            let table = origem.as_deref();
             check_select(select, table)?;
             Ok(projection(select, table)?.0)
         }
@@ -839,10 +842,11 @@ fn check_primary_key(
 }
 
 fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<QueryResult> {
-    let table = match &select.from {
-        Some(name) => Some(db.table(name, session.search_path())?),
+    let origem = match &select.from {
+        Some(name) => Some(db.table_to_read(name, session.search_path(), session.database())?),
         None => None,
     };
+    let table = origem.as_deref();
     let empty_cols: &[Column] = &[];
     let cols = table.map_or(empty_cols, |t| t.columns.as_slice());
 

@@ -1,0 +1,36 @@
+# information_schema.tables e .columns: as consultas que o knex faz em hasTable e hasColumn.
+# limpar: iv_a
+
+statement ok
+CREATE TABLE iv_a (id int4 PRIMARY KEY, nome text NOT NULL);
+
+# hasTable: a tabela existe no schema atual.
+query T
+select table_name from information_schema.tables where table_name = 'iv_a' and table_schema = current_schema()
+----
+iv_a
+
+# hasTable: tabela inexistente não aparece.
+query T
+select table_name from information_schema.tables where table_name = 'iv_nao_existe' and table_schema = current_schema()
+----
+
+# hasColumn: colunas com nome, nulabilidade e tipo.
+query TTT
+select column_name, is_nullable, data_type from information_schema.columns where table_name = 'iv_a' and table_catalog = current_database() order by ordinal_position
+----
+id	NO	integer
+nome	NO	text
+
+# hasColumn: coluna que não existe.
+query T
+select column_name from information_schema.columns where table_name = 'iv_a' and column_name = 'nao_existe'
+----
+
+statement ok
+DROP TABLE iv_a;
+
+# Depois do DROP, a tabela some da view.
+query T
+select table_name from information_schema.tables where table_name = 'iv_a' and table_schema = current_schema()
+----

@@ -38,10 +38,11 @@ pub fn prepare(
     };
     match interno {
         Statement::Select(s) => {
-            let table = match &s.from {
-                Some(name) => Some(db.table(name, path)?),
+            let origem = match &s.from {
+                Some(name) => Some(db.table_to_read(name, path, session.database())?),
                 None => None,
             };
+            let table = origem.as_deref();
             if let Some(f) = &s.filter {
                 inf.walk(f, table, Some(DataType::Bool));
             }
