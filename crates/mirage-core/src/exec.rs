@@ -1,11 +1,14 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
-use crate::catalog::{Column, ColumnDefault, Database, Table, TableName, agora_para};
+use crate::catalog::{
+    Column, ColumnDefault, Database, Table, TableName, agora_para, violacao_insercao,
+    violacao_restricao,
+};
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, Probe};
 use crate::plan::{
-    AggFunc, CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement,
+    Acao, AggFunc, CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement,
     for_each_expr_mut, visit_mut,
 };
 use crate::session::{SERVER_VERSION, Session, Transaction};
@@ -139,8 +142,12 @@ fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<Quer
             db.alter_table(&table, session.search_path(), ops, session.instante())?;
             Ok(command("ALTER TABLE"))
         }
-        Statement::DropTable { names, if_exists } => {
-            db.drop_tables(&names, session.search_path(), if_exists)?;
+        Statement::DropTable {
+            names,
+            if_exists,
+            cascade,
+        } => {
+            db.drop_tables(&names, session.search_path(), if_exists, cascade)?;
             Ok(command("DROP TABLE"))
         }
         Statement::SetSearchPath(path) => {
@@ -151,6 +158,7 @@ fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<Quer
             name,
             columns,
             uniques,
+            fks,
             if_not_exists,
         } => {
             check_duplicate_columns(&columns)?;
@@ -158,6 +166,7 @@ fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<Quer
                 &name,
                 columns,
                 &uniques,
+                &fks,
                 if_not_exists,
                 session.search_path(),
             )?;
@@ -361,6 +370,7 @@ fn insert(
         .collect::<Result<Vec<_>>>()?;
 
     let table = db.table(table_name, path)?;
+    let chave_filha = db.locate(table_name, path)?;
     let targets = insert_targets(table, columns, &rows)?;
     // Como no Postgres, o contador de `serial` avança mesmo quando o INSERT falha.
     let mut serials: Vec<Option<i64>> = table.columns.iter().map(|c| c.serial_next).collect();
@@ -376,6 +386,16 @@ fn insert(
             Ok(row) => match check_primary_key(table, &pendentes, &row) {
                 Ok(key) => match check_unique_indexes(table, &pendentes_unicos, &row) {
                     Ok(chaves) => {
+                        if let Err(e) = check_fks_linha(
+                            db,
+                            table,
+                            (&chave_filha.0, &chave_filha.1),
+                            &row,
+                            &built,
+                        ) {
+                            failure = Some(e);
+                            break;
+                        }
                         pendentes.extend(key);
                         for (set, chave) in pendentes_unicos.iter_mut().zip(chaves) {
                             set.extend(chave);
@@ -430,7 +450,8 @@ fn delete(
     } else {
         Vec::new()
     };
-    db.table_mut(table_name, path)?.delete(&posicoes);
+    let alvo = db.locate(table_name, path)?;
+    apagar_com_fks(db, alvo, posicoes)?;
     Ok((n, linhas))
 }
 
@@ -474,6 +495,16 @@ fn update(
     let target = db.table(table_name, path)?;
     check_updated_keys(target, &novas)?;
     check_updated_unique(target, &novas)?;
+    let chave_filha = db.locate(table_name, path)?;
+    for (pos, row) in &novas {
+        check_fks_linha(db, target, (&chave_filha.0, &chave_filha.1), row, &[])?;
+        check_chave_pai_atualizada(
+            db,
+            (&chave_filha.0, &chave_filha.1),
+            &target.rows()[*pos],
+            row,
+        )?;
+    }
     let n = novas.len();
     let linhas = if retorno {
         novas.iter().map(|(_, row)| row.clone()).collect()
@@ -1393,6 +1424,175 @@ fn is_numeric(ty: DataType) -> bool {
 /// Dois tipos se comparam se são ambos numéricos ou se são iguais.
 fn comparable(a: DataType, b: DataType) -> bool {
     (is_numeric(a) && is_numeric(b)) || (is_time(a) && is_time(b)) || a == b
+}
+
+/// Cada chave estrangeira da filha: a linha nova tem de achar a referência (valores nulos
+/// não são conferidos). `pendentes` são as linhas já aceitas no mesmo INSERT.
+fn check_fks_linha(
+    db: &Database,
+    filha: &Table,
+    (fs, ft): (&str, &str),
+    linha: &[Value],
+    pendentes: &[Vec<Value>],
+) -> Result<()> {
+    for fk in filha.fks() {
+        let valores: Vec<Value> = fk.colunas.iter().map(|&c| linha[c].clone()).collect();
+        if valores.iter().any(Value::is_null) {
+            continue;
+        }
+        let existe = if fk.pai_schema == fs && fk.pai_tabela == ft {
+            filha.contem(&fk.colunas_pai, &valores)
+                || pendentes.iter().any(|r| {
+                    fk.colunas_pai
+                        .iter()
+                        .zip(&valores)
+                        .all(|(c, v)| r[*c] == *v)
+                })
+        } else {
+            db.tabela_em(&fk.pai_schema, &fk.pai_tabela)
+                .is_some_and(|pai| pai.contem(&fk.colunas_pai, &valores))
+        };
+        if !existe {
+            return Err(violacao_insercao(&filha.name, &fk.nome));
+        }
+    }
+    Ok(())
+}
+
+/// UPDATE que muda a chave de uma linha pai: se alguma filha ainda aponta para a chave antiga,
+/// é erro (`NO ACTION`/`RESTRICT`).
+fn check_chave_pai_atualizada(
+    db: &Database,
+    (ps, pt): (&str, &str),
+    antiga: &[Value],
+    nova: &[Value],
+) -> Result<()> {
+    for (cs, ct, fk) in db.referencias_a(ps, pt) {
+        let velha: Vec<Value> = fk.colunas_pai.iter().map(|&c| antiga[c].clone()).collect();
+        let nova_chave: Vec<Value> = fk.colunas_pai.iter().map(|&c| nova[c].clone()).collect();
+        if velha.iter().any(Value::is_null) || velha == nova_chave {
+            continue;
+        }
+        let Some(filha) = db.tabela_em(&cs, &ct) else {
+            continue;
+        };
+        if filha.contem(&fk.colunas, &velha) {
+            return Err(violacao_restricao(pt, &fk.nome, &ct));
+        }
+    }
+    Ok(())
+}
+
+/// DELETE com chaves estrangeiras. Calcula tudo antes de gravar: quem aponta para as linhas
+/// apagadas pode ter `NO ACTION` (erro), `CASCADE` (apaga junto, em cadeia) ou `SET NULL`.
+fn apagar_com_fks(db: &mut Database, alvo: (String, String), posicoes: Vec<usize>) -> Result<()> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut apagar: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
+    let mut nulos: BTreeMap<(String, String), BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
+    let mut restritos: Vec<(String, String, usize, String, String)> = Vec::new();
+    apagar
+        .entry(alvo.clone())
+        .or_default()
+        .extend(posicoes.iter().copied());
+    let mut fila: Vec<((String, String), Vec<usize>)> = vec![(alvo, posicoes)];
+    while let Some(((s, t), pos)) = fila.pop() {
+        let pai = db
+            .tabela_em(&s, &t)
+            .expect("tabela localizada antes do DELETE");
+        for (cs, ct, fk) in db.referencias_a(&s, &t) {
+            let Some(filha) = db.tabela_em(&cs, &ct) else {
+                continue;
+            };
+            // Chaves das linhas apagadas, como chaves indexáveis (Value não é Hash).
+            let chaves: HashSet<Vec<IndexKey>> = pos
+                .iter()
+                .filter_map(|&p| {
+                    fk.colunas_pai
+                        .iter()
+                        .map(|&c| IndexKey::stored(&pai.rows()[p][c]))
+                        .collect()
+                })
+                .collect();
+            for (pf, row) in filha.rows().iter().enumerate() {
+                let chave: Option<Vec<IndexKey>> = fk
+                    .colunas
+                    .iter()
+                    .map(|&c| IndexKey::stored(&row[c]))
+                    .collect();
+                let Some(chave) = chave else {
+                    continue;
+                };
+                if !chaves.contains(&chave) {
+                    continue;
+                }
+                let chave_filha = (cs.clone(), ct.clone());
+                match fk.ao_apagar {
+                    Acao::SemAcao => {
+                        restritos.push((cs.clone(), ct.clone(), pf, fk.nome.clone(), t.clone()))
+                    }
+                    Acao::Cascata => {
+                        if apagar.entry(chave_filha.clone()).or_default().insert(pf) {
+                            fila.push((chave_filha, vec![pf]));
+                        }
+                    }
+                    Acao::NulSetado => nulos
+                        .entry(chave_filha)
+                        .or_default()
+                        .entry(pf)
+                        .or_default()
+                        .extend(fk.colunas.iter().copied()),
+                }
+            }
+        }
+    }
+
+    // NO ACTION: só conta se a filha não sai junto nesta mesma operação.
+    for (cs, ct, pf, nome, pai_t) in &restritos {
+        let sai = apagar
+            .get(&(cs.clone(), ct.clone()))
+            .is_some_and(|s| s.contains(pf));
+        if !sai {
+            return Err(violacao_restricao(pai_t, nome, ct));
+        }
+    }
+
+    // Conferido tudo: primeiro os nulos (as posições ainda são as originais), depois os apagados.
+    for ((s, t), linhas) in &nulos {
+        let apagadas = apagar.get(&(s.clone(), t.clone()));
+        let tabela = db.tabela_em(s, t).expect("filha localizada");
+        let mut novas = Vec::new();
+        for (&pos, cols) in linhas {
+            if apagadas.is_some_and(|a| a.contains(&pos)) {
+                continue;
+            }
+            let mut row = tabela.rows()[pos].clone();
+            for &c in cols {
+                if tabela.columns[c].not_null {
+                    return Err(Error::new(
+                        sqlstate::NOT_NULL_VIOLATION,
+                        format!(
+                            "null value in column \"{}\" of relation \"{t}\" violates not-null constraint",
+                            tabela.columns[c].name
+                        ),
+                    ));
+                }
+                row[c] = Value::Null;
+            }
+            novas.push((pos, row));
+        }
+        if !novas.is_empty() {
+            db.tabela_em_mut(s, t)
+                .expect("filha localizada")
+                .replace(novas);
+        }
+    }
+    for ((s, t), set) in apagar {
+        let posicoes: Vec<usize> = set.into_iter().collect();
+        db.tabela_em_mut(&s, &t)
+            .expect("tabela localizada")
+            .delete(&posicoes);
+    }
+    Ok(())
 }
 
 fn is_time(ty: DataType) -> bool {

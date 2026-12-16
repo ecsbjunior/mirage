@@ -19,6 +19,7 @@ fn criar(db: &mut Database, s: &mut Session) {
                 Column::new("nome", DataType::Text, false),
             ],
             uniques: Vec::new(),
+            fks: Vec::new(),
             if_not_exists: false,
         },
     )
@@ -96,6 +97,7 @@ fn rollback_desfaz_inserts_e_create_table() {
             name: TableName::unqualified("u"),
             columns: vec![Column::new("a", DataType::Int4, false)],
             uniques: Vec::new(),
+            fks: Vec::new(),
             if_not_exists: false,
         },
     )

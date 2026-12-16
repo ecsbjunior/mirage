@@ -29,6 +29,8 @@ pub mod sqlstate {
     pub const IN_FAILED_SQL_TRANSACTION: &str = "25P02";
     pub const SERIALIZATION_FAILURE: &str = "40001";
     pub const INVALID_TABLE_DEFINITION: &str = "42P16";
+    pub const FOREIGN_KEY_VIOLATION: &str = "23503";
+    pub const INVALID_FOREIGN_KEY: &str = "42830";
 }
 
 /// Erro do mirage: um código SQLSTATE e uma mensagem legível.

@@ -105,6 +105,26 @@ pub struct UniqueSpec {
     pub columns: Vec<String>,
 }
 
+/// O que acontece com a linha filha quando a linha referenciada some.
+/// `RESTRICT` e `NO ACTION` são o mesmo comportamento aqui: `SemAcao`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Acao {
+    SemAcao,
+    Cascata,
+    NulSetado,
+}
+
+/// `FOREIGN KEY (colunas) REFERENCES tabela (colunas)` pedida em `CREATE` ou `ALTER`.
+/// Sem `ref_columns`, a referência é à chave primária da tabela referenciada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignKeySpec {
+    pub name: Option<String>,
+    pub columns: Vec<String>,
+    pub ref_table: TableName,
+    pub ref_columns: Option<Vec<String>>,
+    pub on_delete: Acao,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
     CreateSchema {
@@ -125,6 +145,8 @@ pub enum Statement {
     DropTable {
         names: Vec<TableName>,
         if_exists: bool,
+        /// `CASCADE`: as chaves estrangeiras de outras tabelas que apontam para estas são removidas.
+        cascade: bool,
     },
     SetSearchPath(Vec<String>),
     /// `SET <guc> = <valor>`, para parâmetros de configuração que não são `search_path`.
@@ -138,6 +160,7 @@ pub enum Statement {
         name: TableName,
         columns: Vec<Column>,
         uniques: Vec<UniqueSpec>,
+        fks: Vec<ForeignKeySpec>,
         if_not_exists: bool,
     },
     /// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] [nome] ON tabela (colunas)`.
@@ -209,6 +232,8 @@ pub enum AlterOp {
     },
     /// `ADD CONSTRAINT [nome] UNIQUE (colunas)`.
     AddUnique(UniqueSpec),
+    /// `ADD CONSTRAINT [nome] FOREIGN KEY (...) REFERENCES ...`.
+    AddForeignKey(ForeignKeySpec),
 }
 
 /// Metadado de uma coluna do resultado.

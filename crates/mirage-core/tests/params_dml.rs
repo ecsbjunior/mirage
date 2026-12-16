@@ -22,6 +22,7 @@ fn banco() -> (Database, Session) {
                 Column::new("nota", DataType::Float8, false),
             ],
             uniques: Vec::new(),
+            fks: Vec::new(),
             if_not_exists: false,
         },
     )

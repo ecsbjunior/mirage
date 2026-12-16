@@ -1,0 +1,151 @@
+# Chave estrangeira: inserção, NO ACTION, CASCADE em cadeia, SET NULL, auto-referência,
+# DROP com dependentes e erros de definição.
+# limpar: fk_pai, fk_filho, fk_cascata, fk_neto, fk_p2, fk_s, fk_arvore
+
+statement ok
+CREATE TABLE fk_pai (id int4 PRIMARY KEY, nome text UNIQUE);
+
+statement ok
+CREATE TABLE fk_filho (id int4 PRIMARY KEY, pai_id int4 REFERENCES fk_pai (id));
+
+statement ok
+INSERT INTO fk_pai VALUES (1, 'um'), (2, 'dois');
+
+statement ok
+INSERT INTO fk_filho VALUES (10, 1), (11, NULL);
+
+# Valor que não existe no pai: 23503. NULL não é conferido.
+statement error 23503
+INSERT INTO fk_filho VALUES (12, 3);
+
+# NO ACTION: pai com filha não sai.
+statement error 23503
+DELETE FROM fk_pai WHERE id = 1;
+
+# Pai sem filha pode sair.
+statement ok
+DELETE FROM fk_pai WHERE id = 2;
+
+query I
+SELECT id FROM fk_pai ORDER BY id
+----
+1
+
+# UPDATE da filha para valor inexistente: 23503.
+statement error 23503
+UPDATE fk_filho SET pai_id = 99 WHERE id = 10;
+
+# UPDATE da chave do pai com filha apontando: 23503. Outra coluna do pai pode mudar.
+statement error 23503
+UPDATE fk_pai SET id = 5 WHERE id = 1;
+
+statement ok
+UPDATE fk_pai SET nome = 'UM' WHERE id = 1;
+
+# CASCADE em cadeia: pai -> cascata -> neto.
+statement ok
+CREATE TABLE fk_cascata (id int4 PRIMARY KEY, pai_id int4 REFERENCES fk_pai (id) ON DELETE CASCADE);
+
+statement ok
+CREATE TABLE fk_neto (id int4 PRIMARY KEY, c_id int4 REFERENCES fk_cascata (id) ON DELETE CASCADE);
+
+statement ok
+INSERT INTO fk_cascata VALUES (1, 1), (2, 1);
+
+statement ok
+INSERT INTO fk_neto VALUES (100, 1), (101, 2);
+
+statement ok
+CREATE TABLE fk_p2 (id int4 PRIMARY KEY);
+
+statement ok
+CREATE TABLE fk_s (id int4 PRIMARY KEY, p int4 REFERENCES fk_p2 (id) ON DELETE SET NULL);
+
+statement ok
+INSERT INTO fk_p2 VALUES (7), (8);
+
+statement ok
+INSERT INTO fk_s VALUES (1, 7), (2, 8);
+
+# Apagar a linha pai 1 (de fk_pai) não mexe em fk_p2. Apagar fk_pai 1 mexe em fk_filho
+# (NO ACTION) e não no cascata se ele estiver vazio: então apaga o pai sem filhos primeiro.
+statement ok
+DELETE FROM fk_p2 WHERE id = 7;
+
+query I
+SELECT id FROM fk_s WHERE p IS NULL ORDER BY id
+----
+1
+
+query I
+SELECT count(*) FROM fk_neto
+----
+2
+
+# Cascata em cadeia: apagar a linha de fk_cascata leva a do neto.
+statement ok
+DELETE FROM fk_cascata WHERE id = 1;
+
+query I
+SELECT id FROM fk_neto ORDER BY id
+----
+101
+
+# Auto-referência com CASCADE: a árvore inteira sai.
+statement ok
+CREATE TABLE fk_arvore (id int4 PRIMARY KEY, pai int4 REFERENCES fk_arvore (id) ON DELETE CASCADE);
+
+statement ok
+INSERT INTO fk_arvore VALUES (1, NULL), (2, 1), (3, 2);
+
+statement ok
+DELETE FROM fk_arvore WHERE id = 1;
+
+query I
+SELECT count(*) FROM fk_arvore
+----
+0
+
+# Auto-referência no mesmo INSERT: a linha pai vem antes na mesma instrução.
+statement ok
+INSERT INTO fk_arvore VALUES (1, NULL), (2, 1);
+
+# Definição errada: tipo diferente, ou coluna referenciada sem chave única.
+statement error 42804
+CREATE TABLE fk_errado (a text REFERENCES fk_pai (id));
+
+statement error 42830
+CREATE TABLE fk_errado2 (a int4 REFERENCES fk_filho (pai_id));
+
+# DROP: com dependentes, erro. CASCADE remove só a chave das filhas, não as linhas.
+statement error 2BP01
+DROP TABLE fk_pai;
+
+statement ok
+DROP TABLE fk_pai CASCADE;
+
+query I
+SELECT count(*) FROM fk_filho
+----
+2
+
+statement ok
+INSERT INTO fk_filho VALUES (13, 99);
+
+statement ok
+DROP TABLE fk_filho;
+
+statement ok
+DROP TABLE fk_neto;
+
+statement ok
+DROP TABLE fk_cascata;
+
+statement ok
+DROP TABLE fk_s;
+
+statement ok
+DROP TABLE fk_p2;
+
+statement ok
+DROP TABLE fk_arvore;

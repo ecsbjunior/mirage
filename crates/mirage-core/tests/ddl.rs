@@ -10,6 +10,7 @@ fn criar(db: &mut Database, s: &mut Session, nome: &str) {
             name: TableName::unqualified(nome),
             columns: vec![Column::new("id", DataType::Int4, true)],
             uniques: Vec::new(),
+            fks: Vec::new(),
             if_not_exists: false,
         },
     )
@@ -28,6 +29,7 @@ fn drop_tables(
         Statement::DropTable {
             names: nomes.iter().map(|n| TableName::unqualified(*n)).collect(),
             if_exists,
+            cascade: false,
         },
     )
     .map(|r| r.command_tag)

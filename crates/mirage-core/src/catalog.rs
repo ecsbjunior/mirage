@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, PkIndex};
-use crate::plan::{AlterOp, UniqueSpec};
+use crate::plan::{Acao, AlterOp, ForeignKeySpec, UniqueSpec};
 use crate::types::{DataType, Value};
 
 /// Nome de tabela, opcionalmente qualificado por schema. Já normalizado pelo chamador.
@@ -100,6 +100,130 @@ pub struct Table {
     pk: Option<PkIndex>,
     /// Índices secundários, incluindo os que impõem UNIQUE.
     indexes: Vec<Index>,
+    /// Chaves estrangeiras desta tabela (ela é a filha).
+    fks: Vec<ChaveEstrangeira>,
+}
+
+/// Chave estrangeira guardada na tabela filha. As colunas são posições; a tabela pai é
+/// guardada por nome, porque o catálogo não tem renomeação.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChaveEstrangeira {
+    pub nome: String,
+    pub colunas: Vec<usize>,
+    pub pai_schema: String,
+    pub pai_tabela: String,
+    /// Colunas da tabela pai, na mesma ordem de `colunas`.
+    pub colunas_pai: Vec<usize>,
+    pub ao_apagar: Acao,
+}
+
+fn mesmas_colunas(a: &[usize], b: &[usize]) -> bool {
+    a.len() == b.len() && a.iter().all(|x| b.contains(x))
+}
+
+/// Confere uma chave estrangeira pedida contra a tabela filha e a pai, e monta a chave.
+fn validar_fk(
+    filha: &Table,
+    spec: &ForeignKeySpec,
+    pai: &Table,
+    pai_schema: &str,
+    pai_tabela: &str,
+) -> Result<ChaveEstrangeira> {
+    let nome = spec
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("{}_{}_fkey", filha.name, spec.columns.join("_")));
+    let inexistente = |n: &str| {
+        Error::new(
+            sqlstate::UNDEFINED_COLUMN,
+            format!(
+                "column \"{n}\" referenced in foreign key constraint \"{nome}\" does not exist"
+            ),
+        )
+    };
+    let colunas = spec
+        .columns
+        .iter()
+        .map(|n| filha.column_index(n).ok_or_else(|| inexistente(n)))
+        .collect::<Result<Vec<_>>>()?;
+    let nomes_pai: Vec<String> = match &spec.ref_columns {
+        Some(c) => c.clone(),
+        None => match pai.pk_column() {
+            Some(p) => vec![pai.columns[p].name.clone()],
+            None => {
+                return Err(Error::new(
+                    sqlstate::INVALID_FOREIGN_KEY,
+                    format!("there is no primary key for referenced table \"{pai_tabela}\""),
+                ));
+            }
+        },
+    };
+    let colunas_pai = nomes_pai
+        .iter()
+        .map(|n| pai.column_index(n).ok_or_else(|| inexistente(n)))
+        .collect::<Result<Vec<_>>>()?;
+    if colunas.len() != colunas_pai.len() {
+        return Err(Error::new(
+            sqlstate::INVALID_FOREIGN_KEY,
+            "number of referencing and referenced columns for foreign key disagree",
+        ));
+    }
+    for (c, p) in colunas.iter().zip(&colunas_pai) {
+        if filha.columns[*c].ty != pai.columns[*p].ty {
+            return Err(Error::new(
+                sqlstate::DATATYPE_MISMATCH,
+                format!("foreign key constraint \"{nome}\" cannot be implemented"),
+            ));
+        }
+    }
+    if !pai.tem_unicidade(&colunas_pai) {
+        return Err(Error::new(
+            sqlstate::INVALID_FOREIGN_KEY,
+            format!(
+                "there is no unique constraint matching given keys for referenced table \"{pai_tabela}\""
+            ),
+        ));
+    }
+    Ok(ChaveEstrangeira {
+        nome,
+        colunas,
+        pai_schema: pai_schema.to_owned(),
+        pai_tabela: pai_tabela.to_owned(),
+        colunas_pai,
+        ao_apagar: spec.on_delete,
+    })
+}
+
+/// Cada linha da filha com valores não nulos na chave tem de achar a linha no pai.
+fn verificar_linhas(filha: &Table, fk: &ChaveEstrangeira, pai: &Table) -> Result<()> {
+    for row in filha.rows() {
+        let valores: Vec<Value> = fk.colunas.iter().map(|&c| row[c].clone()).collect();
+        if valores.iter().any(Value::is_null) {
+            continue;
+        }
+        if !pai.contem(&fk.colunas_pai, &valores) {
+            return Err(violacao_insercao(&filha.name, &fk.nome));
+        }
+    }
+    Ok(())
+}
+
+/// Violação do lado do pai: DELETE ou UPDATE de chave que a filha ainda referencia.
+pub(crate) fn violacao_restricao(pai: &str, nome: &str, filha: &str) -> Error {
+    Error::new(
+        sqlstate::FOREIGN_KEY_VIOLATION,
+        format!(
+            "update or delete on table \"{pai}\" violates foreign key constraint \"{nome}\" on table \"{filha}\""
+        ),
+    )
+}
+
+/// Violação do lado da filha: INSERT ou UPDATE com valor que não existe no pai.
+pub(crate) fn violacao_insercao(filha: &str, nome: &str) -> Error {
+    Error::new(
+        sqlstate::FOREIGN_KEY_VIOLATION,
+        format!("insert or update on table \"{filha}\" violates foreign key constraint \"{nome}\""),
+    )
 }
 
 /// Índice secundário. Só os únicos guardam chaves e impõem a unicidade; os demais são apenas
@@ -136,7 +260,50 @@ impl Table {
             rows: Vec::new(),
             pk,
             indexes: Vec::new(),
+            fks: Vec::new(),
         }
+    }
+
+    /// Existe linha com estes valores nestas colunas. Usa a chave primária ou o índice único
+    /// com as mesmas colunas, quando há; senão, varre as linhas.
+    pub(crate) fn contem(&self, cols: &[usize], valores: &[Value]) -> bool {
+        if let [c] = cols
+            && self.pk_column() == Some(*c)
+        {
+            return IndexKey::stored(&valores[0]).is_some_and(|k| self.pk_lookup(&k).is_some());
+        }
+        if let Some(idx) = self
+            .indexes
+            .iter()
+            .find(|i| i.unique && mesmas_colunas(&i.cols, cols))
+        {
+            let chave: Option<Vec<IndexKey>> = idx
+                .cols
+                .iter()
+                .map(|c| {
+                    let p = cols.iter().position(|x| x == c)?;
+                    IndexKey::stored(&valores[p])
+                })
+                .collect();
+            return chave.is_some_and(|k| idx.holds(&k).is_some());
+        }
+        self.rows
+            .iter()
+            .any(|r| cols.iter().zip(valores).all(|(c, v)| r[*c] == *v))
+    }
+
+    /// Estas colunas formam a chave primária ou um índice único (é o que a chave estrangeira pede).
+    pub(crate) fn tem_unicidade(&self, cols: &[usize]) -> bool {
+        self.pk_column().is_some_and(|p| mesmas_colunas(&[p], cols))
+            || self
+                .indexes
+                .iter()
+                .any(|i| i.unique && mesmas_colunas(&i.cols, cols))
+    }
+
+    /// Chaves estrangeiras desta tabela (ela é a filha).
+    pub fn fks(&self) -> &[ChaveEstrangeira] {
+        &self.fks
     }
 
     /// Tabela só de leitura, montada na hora (as views de `information_schema`).
@@ -349,11 +516,41 @@ impl Database {
 
     /// Remove tabelas. Todas são localizadas antes de qualquer remoção, então um nome
     /// inexistente (sem `if_exists`) não remove nada.
+    /// Tabela de um schema e nome, se existir.
+    pub(crate) fn tabela_em(&self, schema: &str, tabela: &str) -> Option<&Table> {
+        self.schemas.get(schema)?.tables.get(tabela)
+    }
+
+    pub(crate) fn tabela_em_mut(&mut self, schema: &str, tabela: &str) -> Option<&mut Table> {
+        self.schemas.get_mut(schema)?.tables.get_mut(tabela)
+    }
+
+    /// Chaves estrangeiras de outras tabelas que apontam para esta: (schema da filha, tabela
+    /// da filha, chave).
+    pub(crate) fn referencias_a(
+        &self,
+        schema: &str,
+        tabela: &str,
+    ) -> Vec<(String, String, ChaveEstrangeira)> {
+        let mut out = Vec::new();
+        for (s, sc) in &self.schemas {
+            for (t, tb) in &sc.tables {
+                for fk in &tb.fks {
+                    if fk.pai_schema == schema && fk.pai_tabela == tabela {
+                        out.push((s.clone(), t.clone(), fk.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn drop_tables(
         &mut self,
         names: &[TableName],
         search_path: &[String],
         if_exists: bool,
+        cascade: bool,
     ) -> Result<()> {
         let mut alvos = Vec::with_capacity(names.len());
         for name in names {
@@ -361,6 +558,36 @@ impl Database {
                 Ok(lugar) => alvos.push(lugar),
                 Err(e) if if_exists && e.code() == sqlstate::UNDEFINED_TABLE => {}
                 Err(e) => return Err(e),
+            }
+        }
+        // Tabelas de fora do conjunto que apontam para as que saem: erro, ou (CASCADE) a chave
+        // delas some junto. Tudo é conferido antes de mexer em qualquer tabela.
+        let mut sai_chave: Vec<(String, String, String, String, String)> = Vec::new();
+        for (schema, table) in &alvos {
+            for (cs, ct, fk) in self.referencias_a(schema, table) {
+                if alvos.contains(&(cs.clone(), ct.clone())) {
+                    continue;
+                }
+                if !cascade {
+                    return Err(Error::new(
+                        sqlstate::DEPENDENT_OBJECTS_STILL_EXIST,
+                        format!(
+                            "cannot drop table {table} because other objects depend on it: constraint \"{}\" on table \"{ct}\"",
+                            fk.nome
+                        ),
+                    ));
+                }
+                sai_chave.push((cs, ct, fk.nome, schema.clone(), table.clone()));
+            }
+        }
+        for (cs, ct, nome, ps, pt) in sai_chave {
+            if let Some(t) = self
+                .schemas
+                .get_mut(&cs)
+                .and_then(|s| s.tables.get_mut(&ct))
+            {
+                t.fks
+                    .retain(|f| !(f.nome == nome && f.pai_schema == ps && f.pai_tabela == pt));
             }
         }
         for (schema, table) in alvos {
@@ -386,6 +613,25 @@ impl Database {
             match op {
                 AlterOp::AddUnique(spec) => {
                     adicionar_uniques(&mut tabela, &mut ocupados, std::slice::from_ref(&spec))?;
+                }
+                AlterOp::AddForeignKey(spec) => {
+                    let propria = spec.ref_table.name == table
+                        && spec.ref_table.schema.as_deref().is_none_or(|s| s == schema);
+                    let (ps, pt) = if propria {
+                        (schema.clone(), table.clone())
+                    } else {
+                        self.locate(&spec.ref_table, search_path)?
+                    };
+                    let copia;
+                    let pai: &Table = if propria {
+                        copia = tabela.clone();
+                        &copia
+                    } else {
+                        &self.schemas[&ps].tables[&pt]
+                    };
+                    let chave = validar_fk(&tabela, &spec, pai, &ps, &pt)?;
+                    verificar_linhas(&tabela, &chave, pai)?;
+                    tabela.fks.push(chave);
                 }
                 AlterOp::AddColumn {
                     mut column,
@@ -465,6 +711,12 @@ impl Database {
             ));
         }
         self.schemas.remove(name);
+        // CASCADE: chaves de outros schemas que apontavam para o schema removido somem junto.
+        for sc in self.schemas.values_mut() {
+            for tb in sc.tables.values_mut() {
+                tb.fks.retain(|f| f.pai_schema != name);
+            }
+        }
         Ok(())
     }
 
@@ -474,6 +726,7 @@ impl Database {
         name: &TableName,
         columns: Vec<Column>,
         uniques: &[UniqueSpec],
+        fks: &[ForeignKeySpec],
         if_not_exists: bool,
         search_path: &[String],
     ) -> Result<()> {
@@ -529,7 +782,28 @@ impl Database {
         let mut ocupados = nomes_do_schema(schema);
         ocupados.insert(name.name.clone());
         adicionar_uniques(&mut tabela, &mut ocupados, uniques)?;
-        schema.tables.insert(name.name.clone(), tabela);
+        // Chaves estrangeiras: a tabela pode apontar para si mesma (o pai é a própria tabela nova).
+        for spec in fks {
+            let propria = spec.ref_table.name == name.name
+                && spec
+                    .ref_table
+                    .schema
+                    .as_deref()
+                    .is_none_or(|s| s == schema_name);
+            let chave = if propria {
+                validar_fk(&tabela, spec, &tabela, &schema_name, &name.name)?
+            } else {
+                let (s, t) = self.locate(&spec.ref_table, search_path)?;
+                let pai = &self.schemas[&s].tables[&t];
+                validar_fk(&tabela, spec, pai, &s, &t)?
+            };
+            tabela.fks.push(chave);
+        }
+        self.schemas
+            .get_mut(&schema_name)
+            .expect("schema verificado acima")
+            .tables
+            .insert(name.name.clone(), tabela);
         Ok(())
     }
 
@@ -858,6 +1132,7 @@ mod tests {
             &TableName::unqualified("t"),
             cols,
             &[],
+            &[],
             false,
             &["public".into()],
         )
@@ -896,6 +1171,7 @@ mod tests {
             &TableName::unqualified("t"),
             cols,
             &[],
+            &[],
             false,
             &["public".into()],
         )
@@ -927,6 +1203,7 @@ mod tests {
         db.create_table(
             &TableName::unqualified("t"),
             cols,
+            &[],
             &[],
             false,
             &["public".into()],

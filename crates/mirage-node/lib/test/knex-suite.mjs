@@ -275,6 +275,24 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       await knex.schema.dropTable('tmp_uuid');
     });
 
+    test('chave estrangeira pelo knex: 23503 e onDelete cascade', async () => {
+      await knex.schema.createTable('tmp_pai', (t) => t.integer('id').primary());
+      await knex.schema.createTable('tmp_filho', (t) => {
+        t.integer('id').primary();
+        t.integer('pai_id').references('id').inTable('tmp_pai').onDelete('CASCADE');
+      });
+      await knex('tmp_pai').insert([{ id: 1 }, { id: 2 }]);
+      await knex('tmp_filho').insert([{ id: 10, pai_id: 1 }, { id: 11, pai_id: 2 }]);
+      await assert.rejects(
+        knex('tmp_filho').insert({ id: 12, pai_id: 99 }),
+        (err) => err.code === '23503',
+      );
+      await knex('tmp_pai').where('id', 1).del();
+      assert.deepEqual((await knex('tmp_filho').orderBy('id')).map((r) => r.id), [11]);
+      await knex.schema.dropTable('tmp_filho');
+      await knex.schema.dropTable('tmp_pai');
+    });
+
       try {
         await a.schema.createTable('itens', (t) => t.integer('x'));
         await a('itens').insert({ x: 1 });

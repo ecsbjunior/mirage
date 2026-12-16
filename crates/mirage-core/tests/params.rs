@@ -20,6 +20,7 @@ mod params {
                     Column::new("ativo", DataType::Bool, false),
                 ],
                 uniques: Vec::new(),
+                fks: Vec::new(),
                 if_not_exists: false,
             },
         )
@@ -249,6 +250,7 @@ mod params {
                     Column::new("nome", DataType::Text, false),
                 ],
                 uniques: Vec::new(),
+                fks: Vec::new(),
                 if_not_exists: false,
             },
         )

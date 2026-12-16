@@ -3,7 +3,8 @@
 use mirage_core::catalog::{Column, ColumnDefault, TableName};
 use mirage_core::error::sqlstate;
 use mirage_core::plan::{
-    AggFunc, AlterOp, Expr, OrderBy, Select, SelectItem, Statement, UniqueSpec,
+    Acao, AggFunc, AlterOp, Expr, ForeignKeySpec, OrderBy, Select, SelectItem, Statement,
+    UniqueSpec,
 };
 use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
 use sqlparser::ast::{
@@ -80,7 +81,11 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             }
             if object_type == ast::ObjectType::Table {
                 let names = names.iter().map(table_name).collect::<Result<Vec<_>>>()?;
-                return Ok(Statement::DropTable { names, if_exists });
+                return Ok(Statement::DropTable {
+                    names,
+                    if_exists,
+                    cascade,
+                });
             }
             if object_type != ast::ObjectType::Schema {
                 return unsupported("DROP de objetos que não são schema nem tabela");
@@ -172,8 +177,10 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 .map(column_def)
                 .collect::<Result<Vec<_>>>()?;
             let mut uniques = Vec::new();
+            let mut fks = Vec::new();
             for coluna in &ct.columns {
                 uniques.extend(column_uniques(coluna)?);
+                fks.extend(column_fks(coluna)?);
             }
             // Uma chave por tabela: conta as de coluna (inline) e as de tabela.
             let table_name = table_name(&ct.name)?;
@@ -193,6 +200,14 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 ));
             }
             for constraint in &ct.constraints {
+                if let ast::TableConstraint::ForeignKey(fk) = constraint {
+                    fks.push(fk_spec(
+                        fk.name.as_ref().map(ident_name),
+                        fk.columns.iter().map(ident_name).collect(),
+                        fk,
+                    )?);
+                    continue;
+                }
                 let ast::TableConstraint::PrimaryKey(pk) = constraint else {
                     if let ast::TableConstraint::Unique(u) = constraint {
                         uniques.push(unique_spec(u)?);
@@ -219,6 +234,7 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 name: table_name,
                 columns,
                 uniques,
+                fks,
                 if_not_exists: ct.if_not_exists,
             })
         }
@@ -749,6 +765,8 @@ fn column_def(c: &ast::ColumnDef) -> Result<Column> {
             ColumnOption::PrimaryKey(_) => mark_primary_key(&mut col),
             // UNIQUE vira constraint à parte, em `column_uniques`.
             ColumnOption::Unique(_) => {}
+            // Chave estrangeira de coluna vira constraint à parte, em `column_fks`.
+            ColumnOption::ForeignKey(_) => {}
             ColumnOption::Default(e) => {
                 if serial {
                     return unsupported("DEFAULT em coluna serial");
@@ -796,7 +814,12 @@ fn alter_op(op: &ast::AlterTableOperation) -> Result<AlterOp> {
             }
             match constraint {
                 ast::TableConstraint::Unique(u) => Ok(AlterOp::AddUnique(unique_spec(u)?)),
-                _ => unsupported("ADD CONSTRAINT que não é UNIQUE"),
+                ast::TableConstraint::ForeignKey(fk) => Ok(AlterOp::AddForeignKey(fk_spec(
+                    fk.name.as_ref().map(ident_name),
+                    fk.columns.iter().map(ident_name).collect(),
+                    fk,
+                )?)),
+                _ => unsupported("ADD CONSTRAINT que não é UNIQUE nem FOREIGN KEY"),
             }
         }
         _ => unsupported("ALTER TABLE com operação que não é ADD COLUMN nem ADD CONSTRAINT UNIQUE"),
@@ -841,6 +864,65 @@ fn column_uniques(c: &ast::ColumnDef) -> Result<Vec<UniqueSpec>> {
 
 /// UNIQUE de tabela ou de coluna. Só o básico: sem método, INCLUDE, NULLS NOT DISTINCT
 /// ou DEFERRABLE.
+/// `REFERENCES` na definição da coluna, uma chave por opção.
+fn column_fks(c: &ast::ColumnDef) -> Result<Vec<ForeignKeySpec>> {
+    let mut out = Vec::new();
+    for opt in &c.options {
+        if let ColumnOption::ForeignKey(fk) = &opt.option {
+            out.push(fk_spec(
+                opt.name.as_ref().map(ident_name),
+                vec![ident_name(&c.name)],
+                fk,
+            )?);
+        }
+    }
+    Ok(out)
+}
+
+/// Chave estrangeira do SQL para o plano. Sem `MATCH FULL`, `DEFERRABLE` nem `ON UPDATE` que
+/// não seja `NO ACTION`; `ON DELETE` aceita `NO ACTION`, `RESTRICT`, `CASCADE` e `SET NULL`.
+fn fk_spec(
+    nome: Option<String>,
+    colunas: Vec<String>,
+    fk: &ast::ForeignKeyConstraint,
+) -> Result<ForeignKeySpec> {
+    if matches!(
+        fk.match_kind,
+        Some(ast::ConstraintReferenceMatchKind::Full | ast::ConstraintReferenceMatchKind::Partial)
+    ) {
+        return unsupported("chave estrangeira com MATCH FULL ou PARTIAL");
+    }
+    if fk.characteristics.as_ref().and_then(|c| c.deferrable) == Some(true) {
+        return unsupported("chave estrangeira DEFERRABLE");
+    }
+    let on_delete = match fk.on_delete {
+        None | Some(ast::ReferentialAction::NoAction | ast::ReferentialAction::Restrict) => {
+            Acao::SemAcao
+        }
+        Some(ast::ReferentialAction::Cascade) => Acao::Cascata,
+        Some(ast::ReferentialAction::SetNull) => Acao::NulSetado,
+        Some(ast::ReferentialAction::SetDefault) => return unsupported("ON DELETE SET DEFAULT"),
+    };
+    if !matches!(
+        fk.on_update,
+        None | Some(ast::ReferentialAction::NoAction | ast::ReferentialAction::Restrict)
+    ) {
+        return unsupported("ON UPDATE diferente de NO ACTION");
+    }
+    let ref_columns = if fk.referred_columns.is_empty() {
+        None
+    } else {
+        Some(fk.referred_columns.iter().map(ident_name).collect())
+    };
+    Ok(ForeignKeySpec {
+        name: nome,
+        columns: colunas,
+        ref_table: table_name(&fk.foreign_table)?,
+        ref_columns,
+        on_delete,
+    })
+}
+
 fn unique_spec(u: &ast::UniqueConstraint) -> Result<UniqueSpec> {
     if u.index_type.is_some()
         || !u.include.is_empty()
