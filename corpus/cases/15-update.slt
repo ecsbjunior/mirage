@@ -89,7 +89,5 @@ SELECT a, b FROM troca
 ----
 2	1
 
-# skip: postgres
-# Aritmética em SET não existe no mirage ainda.
-statement error 0A000
+statement ok
 UPDATE troca SET a = a + 1;

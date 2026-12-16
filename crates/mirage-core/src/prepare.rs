@@ -197,6 +197,14 @@ impl Inference {
                 self.walk(left, table, tr);
                 self.walk(right, table, tl);
             }
+            Expr::Arith { left, right, .. } => {
+                // Um parâmetro ganha o tipo do outro lado, como no `=`.
+                let t = static_type(left, table)
+                    .or_else(|| static_type(right, table))
+                    .or(expect);
+                self.walk(left, table, t);
+                self.walk(right, table, t);
+            }
             Expr::IsNull { expr, .. } => self.walk(expr, table, None),
             Expr::Aggregate { arg, .. } => {
                 if let Some(a) = arg {
@@ -217,10 +225,14 @@ impl Inference {
 }
 
 /// Tipo estático de um lado de comparação, quando ele é conhecido sem executar.
-fn static_type(e: &Expr, table: Option<&Table>) -> Option<DataType> {
+pub(crate) fn static_type(e: &Expr, table: Option<&Table>) -> Option<DataType> {
     match e {
         Expr::Column(name) => table.and_then(|t| t.column_index(name).map(|i| t.columns[i].ty)),
         Expr::Literal(v) => v.data_type(),
+        Expr::Arith { left, right, .. } => {
+            let (l, r) = (static_type(left, table)?, static_type(right, table)?);
+            Some(crate::exec::arith_type(l, r))
+        }
         _ => None,
     }
 }
@@ -252,7 +264,7 @@ fn substitute(e: &mut Expr, values: &[Value]) {
             substitute(a, values);
             substitute(b, values);
         }
-        Expr::Compare { left, right, .. } => {
+        Expr::Compare { left, right, .. } | Expr::Arith { left, right, .. } => {
             substitute(left, values);
             substitute(right, values);
         }

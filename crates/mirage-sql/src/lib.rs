@@ -3,7 +3,7 @@
 use mirage_core::catalog::{Column, ColumnDefault, TableName};
 use mirage_core::error::sqlstate;
 use mirage_core::plan::{
-    Acao, AggFunc, AlterOp, Expr, ForeignKeySpec, OrderBy, Select, SelectItem, Statement,
+    Acao, AggFunc, AlterOp, ArithOp, Expr, ForeignKeySpec, OrderBy, Select, SelectItem, Statement,
     UniqueSpec,
 };
 use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
@@ -693,6 +693,20 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             let cmp = match op {
                 BinaryOperator::And => return Ok(Expr::And(l, r)),
                 BinaryOperator::Or => return Ok(Expr::Or(l, r)),
+                BinaryOperator::Plus => {
+                    return Ok(Expr::Arith {
+                        op: ArithOp::Add,
+                        left: l,
+                        right: r,
+                    });
+                }
+                BinaryOperator::Minus => {
+                    return Ok(Expr::Arith {
+                        op: ArithOp::Sub,
+                        left: l,
+                        right: r,
+                    });
+                }
                 BinaryOperator::Eq => CmpOp::Eq,
                 BinaryOperator::NotEq => CmpOp::NotEq,
                 BinaryOperator::Lt => CmpOp::Lt,

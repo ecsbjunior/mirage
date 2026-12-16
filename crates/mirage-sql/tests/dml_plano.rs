@@ -76,7 +76,7 @@ fn recusas_viram_0a000() {
         "UPDATE t x SET a = 1",
         "UPDATE t SET (a, b) = (1, 2)",
         "DELETE FROM t USING u",
-        "UPDATE t SET n = n + 1",
+        "UPDATE t SET n = n * 2",
     ] {
         assert_eq!(erro(sql), "0A000", "sql: {sql}");
     }

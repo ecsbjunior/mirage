@@ -8,8 +8,8 @@ use crate::catalog::{
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, Probe};
 use crate::plan::{
-    Acao, AggFunc, CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem, Statement,
-    for_each_expr_mut, visit_mut,
+    Acao, AggFunc, ArithOp, CmpOp, ColumnMeta, Expr, OrderBy, QueryResult, Select, SelectItem,
+    Statement, for_each_expr_mut, visit_mut,
 };
 use crate::session::{SERVER_VERSION, Session, Transaction};
 use crate::types::{DataType, Value};
@@ -1061,6 +1061,20 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
             expect_boolean(check_expr(b, table)?, "AND/OR")?;
             Some(DataType::Bool)
         }
+        Expr::Arith { left, right, .. } => {
+            let (l, r) = (check_expr(left, table)?, check_expr(right, table)?);
+            match (l, r) {
+                (Some(l), Some(r)) if !(is_numeric(l) && is_numeric(r)) => {
+                    return Err(Error::new(
+                        sqlstate::UNDEFINED_FUNCTION,
+                        format!("operator does not exist: {} + {}", l.name(), r.name()),
+                    ));
+                }
+                (Some(l), Some(r)) => Some(arith_type(l, r)),
+                // Parâmetro sem tipo ainda: o tipo do resultado fica em aberto.
+                _ => None,
+            }
+        }
         Expr::Compare { left, right, .. } => {
             let (l, r) = (check_expr(left, table)?, check_expr(right, table)?);
             if let (Some(l), Some(r)) = (l, r)
@@ -1409,6 +1423,75 @@ fn expect_boolean(ty: Option<DataType>, context: &str) -> Result<()> {
             ),
         )),
     }
+}
+
+/// Tipo do resultado de `+` e `-`: `float` contamina, `bigint` vence `integer`, e `smallint`
+/// com `smallint` continua `smallint`.
+pub(crate) fn arith_type(l: DataType, r: DataType) -> DataType {
+    if l == DataType::Float8 || r == DataType::Float8 {
+        DataType::Float8
+    } else if l == DataType::Int8 || r == DataType::Int8 {
+        DataType::Int8
+    } else if l == DataType::Int2 && r == DataType::Int2 {
+        DataType::Int2
+    } else {
+        DataType::Int4
+    }
+}
+
+/// `x + y` e `x - y` como o Postgres: `NULL` propaga e o estouro dá `22003`.
+fn arith(op: ArithOp, x: &Value, y: &Value) -> Result<Value> {
+    if x.is_null() || y.is_null() {
+        return Ok(Value::Null);
+    }
+    let inteiro = |v: &Value| match v {
+        Value::Int4(n) => Some(i64::from(*n)),
+        Value::Int8(n) => Some(*n),
+        _ => None,
+    };
+    if let (Some(a), Some(b)) = (inteiro(x), inteiro(y)) {
+        let grande = matches!(x, Value::Int8(_)) || matches!(y, Value::Int8(_));
+        let r = match op {
+            ArithOp::Add => a.checked_add(b),
+            ArithOp::Sub => a.checked_sub(b),
+        };
+        let estouro = |tipo: &str| {
+            Error::new(
+                sqlstate::NUMERIC_VALUE_OUT_OF_RANGE,
+                format!("{tipo} out of range"),
+            )
+        };
+        return match (r, grande) {
+            (Some(r), true) => Ok(Value::Int8(r)),
+            (Some(r), false) => i32::try_from(r)
+                .map(Value::Int4)
+                .map_err(|_| estouro("integer")),
+            (None, _) => Err(estouro("bigint")),
+        };
+    }
+    let real = |v: &Value| match v {
+        Value::Float8(f) => Some(*f),
+        Value::Int4(n) => Some(f64::from(*n)),
+        Value::Int8(n) => Some(*n as f64),
+        _ => None,
+    };
+    if let (Some(a), Some(b)) = (real(x), real(y)) {
+        let r = match op {
+            ArithOp::Add => a + b,
+            ArithOp::Sub => a - b,
+        };
+        if !r.is_finite() && a.is_finite() && b.is_finite() {
+            return Err(Error::new(
+                sqlstate::NUMERIC_VALUE_OUT_OF_RANGE,
+                "value out of range: overflow",
+            ));
+        }
+        return Ok(Value::Float8(r));
+    }
+    Err(Error::new(
+        sqlstate::UNDEFINED_FUNCTION,
+        "operator does not exist: aritmética em valor não numérico",
+    ))
 }
 
 fn is_numeric(ty: DataType) -> bool {
@@ -1829,6 +1912,10 @@ fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value> {
                 (Some(false), Some(false)) => Value::Bool(false),
                 _ => Value::Null,
             }
+        }
+        Expr::Arith { op, left, right } => {
+            let (x, y) = (eval(left, row, cols)?, eval(right, row, cols)?);
+            arith(*op, &x, &y)?
         }
         Expr::Compare { op, left, right } => {
             let (x, y) = (eval(left, row, cols)?, eval(right, row, cols)?);

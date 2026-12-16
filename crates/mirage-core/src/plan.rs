@@ -47,11 +47,24 @@ pub enum Expr {
     },
     /// `coalesce(a, b, ...)`: o primeiro valor que não é NULL.
     Coalesce(Vec<Expr>),
+    /// `left op right`, com a promoção de tipos do Postgres. `NULL` propaga.
+    Arith {
+        op: ArithOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
     /// Agregação sem `GROUP BY`. `arg` é `None` em `count(*)`.
     Aggregate {
         func: AggFunc,
         arg: Option<Box<Expr>>,
     },
+}
+
+/// Operadores aritméticos suportados: `+` e `-`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArithOp {
+    Add,
+    Sub,
 }
 
 /// Funções de agregação suportadas.
@@ -333,7 +346,7 @@ pub(crate) fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             visit_mut(a, f);
             visit_mut(b, f);
         }
-        Expr::Compare { left, right, .. } => {
+        Expr::Compare { left, right, .. } | Expr::Arith { left, right, .. } => {
             visit_mut(left, f);
             visit_mut(right, f);
         }
