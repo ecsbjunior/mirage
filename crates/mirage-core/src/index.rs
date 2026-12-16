@@ -13,6 +13,7 @@ pub enum IndexKey {
     Int(i64),
     Text(String),
     Bool(bool),
+    Uuid([u8; 16]),
     /// Bits de um `f64` normalizados: `-0.0` vira `0.0` e o NaN é canônico.
     Float(u64),
 }
@@ -38,6 +39,7 @@ impl IndexKey {
             Value::Int8(n) => Some(IndexKey::Int(*n)),
             Value::Text(s) => Some(IndexKey::Text(s.clone())),
             Value::Bool(b) => Some(IndexKey::Bool(*b)),
+            Value::Uuid(b) => Some(IndexKey::Uuid(*b)),
             // Datas são guardadas como o inteiro de microssegundos.
             Value::Timestamp(us) | Value::TimestampTz(us) => Some(IndexKey::Int(*us)),
             Value::Float8(f) => {
@@ -69,6 +71,7 @@ impl IndexKey {
             (Value::Int8(n), DataType::Int4 | DataType::Int8) => Probe::Key(IndexKey::Int(*n)),
             (Value::Text(s), DataType::Text) => Probe::Key(IndexKey::Text(s.clone())),
             (Value::Bool(b), DataType::Bool) => Probe::Key(IndexKey::Bool(*b)),
+            (Value::Uuid(b), DataType::Uuid) => Probe::Key(IndexKey::Uuid(*b)),
             (
                 Value::Timestamp(us) | Value::TimestampTz(us),
                 DataType::Timestamp | DataType::TimestampTz,

@@ -1,0 +1,53 @@
+# uuid: entrada em várias formas, saída minúscula com hífens, comparação, UNIQUE e erro.
+# limpar: u_a
+
+statement ok
+CREATE TABLE u_a (id uuid PRIMARY KEY, nome text, codigo uuid UNIQUE);
+
+# Entrada em maiúsculas, sem hífens e entre chaves: o Postgres devolve minúsculas com hífens.
+statement ok
+INSERT INTO u_a VALUES ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', 'um', 'a0eebc999c0b4ef8bb6d6bb9bd380a22');
+
+statement ok
+INSERT INTO u_a VALUES ('{b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33}', 'dois', 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a44');
+
+query TT
+SELECT id, nome FROM u_a ORDER BY id
+----
+a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11	um
+b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33	dois
+
+# Literal de texto contra coluna uuid: vale a igualdade, sem diferenciar maiúsculas.
+query T
+SELECT nome FROM u_a WHERE id = 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'
+----
+um
+
+query T
+SELECT nome FROM u_a WHERE id = 'a0eebc999c0b4ef8bb6d6bb9bd380a11'
+----
+um
+
+query T
+SELECT nome FROM u_a WHERE id = '00000000-0000-0000-0000-000000000000'
+----
+
+# Valor inválido: 22P02, como o Postgres.
+statement error 22P02
+INSERT INTO u_a VALUES ('nao-e-uuid', 'x', NULL);
+
+# UNIQUE em uuid: duplicata falha, NULL repete.
+statement error 23505
+INSERT INTO u_a VALUES ('c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a55', 'x', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22');
+
+statement ok
+INSERT INTO u_a VALUES ('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a66', 'y', NULL), ('e0eebc99-9c0b-4ef8-bb6d-6bb9bd380a77', 'z', NULL);
+
+# Tipo aparece como uuid no catálogo.
+query T
+select data_type from information_schema.columns where table_name = 'u_a' and column_name = 'id'
+----
+uuid
+
+statement ok
+DROP TABLE u_a;

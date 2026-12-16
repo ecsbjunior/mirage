@@ -153,6 +153,7 @@ fn sample_values(types: &[DataType]) -> Vec<Value> {
             DataType::Bool => Value::Bool(false),
             DataType::Timestamp => Value::Timestamp(0),
             DataType::TimestampTz => Value::TimestampTz(0),
+            DataType::Uuid => Value::Uuid([0; 16]),
         })
         .collect()
 }
@@ -177,6 +178,31 @@ fn decode_param(portal: &Portal<Stmt>, idx: usize, ty: DataType) -> PgWireResult
         DataType::Bool => portal
             .parameter::<bool>(idx, &pg)
             .map(|v| v.map_or(Value::Null, Value::Bool)),
+        // Binário do uuid: 16 bytes. Texto: o mesmo que a coluna aceitaria.
+        DataType::Uuid => {
+            if portal.parameter_format.is_binary(idx) {
+                portal
+                    .parameter::<Vec<u8>>(idx, &Type::BYTEA)
+                    .and_then(|v| match v {
+                        None => Ok(Value::Null),
+                        Some(bytes) => <[u8; 16]>::try_from(bytes.as_slice())
+                            .map(Value::Uuid)
+                            .map_err(|_| {
+                                user_error(&Error::new(
+                                    mirage_core::error::sqlstate::INVALID_TEXT_REPRESENTATION,
+                                    "invalid binary uuid",
+                                ))
+                            }),
+                    })
+            } else {
+                match portal.parameter::<String>(idx, &Type::TEXT)? {
+                    None => Ok(Value::Null),
+                    Some(s) => {
+                        return Value::from_text(ty, &s).map_err(|e| user_error(&e));
+                    }
+                }
+            }
+        }
         // Binário: microssegundos desde 2000-01-01. Texto: o mesmo que a coluna aceitaria.
         DataType::Timestamp | DataType::TimestampTz => {
             if portal.parameter_format.is_binary(idx) {

@@ -857,6 +857,7 @@ fn data_type(t: &ast::DataType) -> Result<DataType> {
         T::Float8 | T::DoublePrecision => DataType::Float8,
         T::Text => DataType::Text,
         T::Bool | T::Boolean => DataType::Bool,
+        T::Uuid => DataType::Uuid,
         T::Timestamp(precisao, fuso) => {
             if precisao.is_some() {
                 return unsupported("timestamp(p): precisão informada");

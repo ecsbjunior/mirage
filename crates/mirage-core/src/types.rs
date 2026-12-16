@@ -14,6 +14,8 @@ pub enum DataType {
     Timestamp,
     /// `timestamp with time zone`. Guardado em UTC; a sessão é sempre UTC.
     TimestampTz,
+    /// `uuid`: 16 bytes, comparados byte a byte, como o Postgres.
+    Uuid,
 }
 
 impl DataType {
@@ -27,6 +29,7 @@ impl DataType {
             DataType::Bool => "boolean",
             DataType::Timestamp => "timestamp without time zone",
             DataType::TimestampTz => "timestamp with time zone",
+            DataType::Uuid => "uuid",
         }
     }
 }
@@ -44,6 +47,8 @@ pub enum Value {
     Timestamp(i64),
     /// Microssegundos desde 1970-01-01 UTC, como `timestamptz`.
     TimestampTz(i64),
+    /// Os 16 bytes do `uuid`.
+    Uuid([u8; 16]),
 }
 
 impl Value {
@@ -57,6 +62,7 @@ impl Value {
             Value::Bool(_) => Some(DataType::Bool),
             Value::Timestamp(_) => Some(DataType::Timestamp),
             Value::TimestampTz(_) => Some(DataType::TimestampTz),
+            Value::Uuid(_) => Some(DataType::Uuid),
         }
     }
 
@@ -84,6 +90,15 @@ impl Value {
 
             (v @ Value::Text(_), DataType::Text) => Ok(v),
             (v @ Value::Bool(_), DataType::Bool) => Ok(v),
+
+            (v @ Value::Uuid(_), DataType::Uuid) => Ok(v),
+            (Value::Text(s), DataType::Uuid) => match parse_uuid(&s) {
+                Some(bytes) => Ok(Value::Uuid(bytes)),
+                None => Err(Error::new(
+                    sqlstate::INVALID_TEXT_REPRESENTATION,
+                    format!("invalid input syntax for type uuid: \"{s}\""),
+                )),
+            },
 
             // Sessão em UTC: os microssegundos são os mesmos nos dois tipos.
             (Value::Timestamp(us) | Value::TimestampTz(us), DataType::Timestamp) => {
@@ -156,6 +171,7 @@ impl Value {
             Value::Bool(false) => Some("f".to_owned()),
             Value::Timestamp(us) => Some(crate::datetime::formatar(*us, false)),
             Value::TimestampTz(us) => Some(crate::datetime::formatar(*us, true)),
+            Value::Uuid(b) => Some(format_uuid(b)),
         }
     }
 
@@ -172,6 +188,7 @@ impl Value {
             (Text(a), Text(b)) => Some(a.cmp(b)),
             (Bool(a), Bool(b)) => Some(a.cmp(b)),
             (Timestamp(a) | TimestampTz(a), Timestamp(b) | TimestampTz(b)) => Some(a.cmp(b)),
+            (Uuid(a), Uuid(b)) => Some(a.cmp(b)),
             (a, b) => {
                 return Err(Error::new(
                     sqlstate::UNDEFINED_FUNCTION,
@@ -198,7 +215,55 @@ fn io_text(v: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Timestamp(us) => crate::datetime::formatar(*us, false),
         Value::TimestampTz(us) => crate::datetime::formatar(*us, true),
+        Value::Uuid(b) => format_uuid(b),
     }
+}
+
+/// Lê um `uuid` como o Postgres: 32 dígitos hexadecimais, com hífens só depois de cada grupo
+/// de 4 dígitos, e opcionalmente entre chaves. Maiúsculas e minúsculas valem igual.
+pub fn parse_uuid(texto: &str) -> Option<[u8; 16]> {
+    let t = texto.trim();
+    let t = match t.strip_prefix('{') {
+        Some(resto) => resto.strip_suffix('}')?,
+        None => t,
+    };
+    let mut digitos = [0u8; 32];
+    let mut n = 0usize;
+    for c in t.chars() {
+        if c == '-' {
+            if n == 0 || !n.is_multiple_of(4) || n >= 32 {
+                return None;
+            }
+            continue;
+        }
+        let v = c.to_digit(16)? as u8;
+        if n >= 32 {
+            return None;
+        }
+        digitos[n] = v;
+        n += 1;
+    }
+    if n != 32 {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = (digitos[2 * i] << 4) | digitos[2 * i + 1];
+    }
+    Some(out)
+}
+
+/// Escreve um `uuid` no formato do Postgres: minúsculas, com hífens em 8-4-4-4-12.
+pub fn format_uuid(b: &[u8; 16]) -> String {
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 fn as_i64(v: &Value) -> i64 {

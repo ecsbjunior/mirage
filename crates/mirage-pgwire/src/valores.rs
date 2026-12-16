@@ -20,6 +20,7 @@ pub fn pg_type(ty: DataType) -> (Type, i16) {
         DataType::Bool => (Type::BOOL, 1),
         DataType::Timestamp => (Type::TIMESTAMP, 8),
         DataType::TimestampTz => (Type::TIMESTAMPTZ, 8),
+        DataType::Uuid => (Type::UUID, 16),
     }
 }
 
@@ -33,6 +34,7 @@ pub fn data_type_of(oid: &Type) -> Option<DataType> {
         DataType::Bool,
         DataType::Timestamp,
         DataType::TimestampTz,
+        DataType::Uuid,
     ]
     .into_iter()
     .find(|ty| pg_type(*ty).0 == *oid)
@@ -88,6 +90,10 @@ fn encode_binary(
             bin,
             opts,
         ),
+        // Binário do uuid: os 16 bytes, na ordem em que aparecem no texto.
+        Value::Uuid(b) => {
+            encoder.encode_field_with_type_and_format(&Some(b.to_vec()), ty, bin, opts)
+        }
     }
 }
 
