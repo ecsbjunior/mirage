@@ -336,5 +336,44 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         await destruir(b);
       }
     });
+
+    test('join pelo knex: inner, left, alias, where com parâmetro e order by qualificado', async () => {
+      await knex.schema.createTable('jk_a', (t) => {
+        t.integer('id');
+        t.text('nome');
+      });
+      await knex.schema.createTable('jk_b', (t) => {
+        t.integer('id');
+        t.integer('a_id');
+        t.integer('valor');
+      });
+      await knex('jk_a').insert([
+        { id: 1, nome: 'x' },
+        { id: 2, nome: 'y' },
+      ]);
+      await knex('jk_b').insert([
+        { id: 1, a_id: 1, valor: 5 },
+        { id: 2, a_id: 1, valor: 7 },
+      ]);
+      const rows = await knex('jk_a as a')
+        .join('jk_b as b', 'b.a_id', 'a.id')
+        .select('a.nome', 'b.valor')
+        .where('b.valor', '>', 5)
+        .orderBy('b.id');
+      assert.deepEqual(rows, [{ nome: 'x', valor: 7 }]);
+
+      const left = await knex('jk_a as a')
+        .leftJoin('jk_b as b', 'b.a_id', 'a.id')
+        .select('a.id', 'b.valor')
+        .orderBy([{ column: 'a.id' }, { column: 'b.id' }]);
+      assert.deepEqual(
+        left.map((r) => [r.id, r.valor]),
+        [
+          [1, 5],
+          [1, 7],
+          [2, null],
+        ],
+      );
+    });
   });
 }

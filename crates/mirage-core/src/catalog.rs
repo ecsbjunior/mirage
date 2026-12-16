@@ -368,6 +368,18 @@ impl Table {
         self.indexes.push(idx);
     }
 
+    /// Tabela sem linhas e sem índices, só com colunas. Usada para resolver nomes num JOIN.
+    pub(crate) fn vista(columns: Vec<Column>) -> Table {
+        Table {
+            name: String::new(),
+            columns,
+            rows: Vec::new(),
+            pk: None,
+            indexes: Vec::new(),
+            fks: Vec::new(),
+        }
+    }
+
     pub fn column_index(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|c| c.name == name)
     }

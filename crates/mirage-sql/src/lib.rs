@@ -3,8 +3,8 @@
 use mirage_core::catalog::{Column, ColumnDefault, TableName};
 use mirage_core::error::sqlstate;
 use mirage_core::plan::{
-    Acao, AggFunc, AlterOp, ArithOp, ConflictAction, Expr, ForeignKeySpec, OnConflict, OrderBy,
-    Select, SelectItem, Statement, UniqueSpec,
+    Acao, AggFunc, AlterOp, ArithOp, ConflictAction, Expr, ForeignKeySpec, Join, JoinKind,
+    OnConflict, OrderBy, Select, SelectItem, Statement, UniqueSpec,
 };
 use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
 use sqlparser::ast::{
@@ -491,6 +491,13 @@ fn projection_items(items: &[AstSelectItem]) -> Result<Vec<SelectItem>> {
                 alias: Some(ident_name(alias)),
             }),
             AstSelectItem::Wildcard(_) => Ok(SelectItem::Wildcard),
+            AstSelectItem::QualifiedWildcard(
+                ast::SelectItemQualifiedWildcardKind::ObjectName(nome),
+                _,
+            ) => match nome.0.as_slice() {
+                [ObjectNamePart::Identifier(q)] => Ok(SelectItem::QualifiedWildcard(ident_name(q))),
+                _ => unsupported("wildcard com mais de um nível"),
+            },
             _ => unsupported("item de projeção não suportado"),
         })
         .collect()
@@ -507,10 +514,77 @@ fn with_returning(stmt: Statement, returning: Option<&[AstSelectItem]>) -> Resul
     }
 }
 
+/// Com JOIN, `alias.coluna` vira um identificador `alias.coluna` (citado, para não mudar o
+/// caso). O executor resolve esse nome depois, com as fontes do FROM (ver `join.rs`).
+fn qualificar_com_join(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Result<()> {
+    let juntar = |e: &mut ast::Expr| {
+        if let ast::Expr::CompoundIdentifier(partes) = e
+            && partes.len() == 2
+        {
+            let nome = format!("{}.{}", ident_name(&partes[0]), ident_name(&partes[1]));
+            *e = ast::Expr::Identifier(ast::Ident {
+                value: nome,
+                quote_style: Some('"'),
+                span: partes[0].span,
+            });
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    };
+    let _ = sqlparser::ast::visit_expressions_mut(s, juntar);
+    let _ = sqlparser::ast::visit_expressions_mut(ordem, juntar);
+    Ok(())
+}
+
+/// Tabela simples do FROM: nome e alias. Sem função, hints ou lista de colunas no alias.
+fn tabela_do_from(f: &TableFactor) -> Result<(TableName, Option<String>)> {
+    match f {
+        TableFactor::Table {
+            name,
+            alias,
+            args: None,
+            with_hints,
+            ..
+        } if with_hints.is_empty() => {
+            let alias = match alias {
+                None => None,
+                Some(a) if a.columns.is_empty() => Some(ident_name(&a.name)),
+                Some(_) => return unsupported("alias de tabela com lista de colunas"),
+            };
+            Ok((table_name(name)?, alias))
+        }
+        _ => unsupported("FROM com função ou hints"),
+    }
+}
+
+/// `JOIN ... ON` (INNER ou LEFT) e `CROSS JOIN`. Outros tipos ficam de fora.
+fn join_do_ast(j: &ast::Join) -> Result<Join> {
+    use ast::JoinOperator as J;
+    let on_de = |c: &ast::JoinConstraint| match c {
+        ast::JoinConstraint::On(e) => expr(e),
+        _ => unsupported("JOIN sem ON (USING, NATURAL ou sem condição)"),
+    };
+    let (kind, on) = match &j.join_operator {
+        J::Join(c) | J::Inner(c) => (JoinKind::Inner, Some(on_de(c)?)),
+        J::Left(c) | J::LeftOuter(c) => (JoinKind::Left, Some(on_de(c)?)),
+        J::CrossJoin(_) => (JoinKind::Inner, None),
+        _ => return unsupported("tipo de JOIN não suportado (só INNER, LEFT e CROSS)"),
+    };
+    let (table, alias) = tabela_do_from(&j.relation)?;
+    Ok(Join {
+        kind,
+        table,
+        alias,
+        on,
+    })
+}
+
 /// Alias de tabela num `FROM` simples (`FROM t AS x`). Sem JOIN, o único qualificador válido é
 /// o alias ou o nome da tabela: o alias sai do `FROM` e `x.coluna` vira `coluna`. Outro
 /// qualificador continua sem tradução.
 fn normalizar_alias(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Result<()> {
+    if s.from.iter().any(|t| !t.joins.is_empty()) {
+        return qualificar_com_join(s, ordem);
+    }
     let qualificadores: Vec<String> = match s.from.as_slice() {
         [t] if t.joins.is_empty() => match &t.relation {
             TableFactor::Table { name, alias, .. } => {
@@ -582,18 +656,17 @@ fn translate_select(s: ast::Select) -> Result<Select> {
         return unsupported("GROUP BY, HAVING, DISTINCT, INTO ou window em SELECT");
     }
 
-    let from = match s.from.as_slice() {
-        [] => None,
-        [t] if t.joins.is_empty() => match &t.relation {
-            TableFactor::Table {
-                name,
-                alias: None,
-                args: None,
-                with_hints,
-                ..
-            } if with_hints.is_empty() => Some(table_name(name)?),
-            _ => return unsupported("FROM com função ou hints"),
-        },
+    let (from, from_alias, joins) = match s.from.as_slice() {
+        [] => (None, None, Vec::new()),
+        [t] => {
+            let (name, alias) = tabela_do_from(&t.relation)?;
+            let joins = t
+                .joins
+                .iter()
+                .map(join_do_ast)
+                .collect::<Result<Vec<_>>>()?;
+            (Some(name), alias, joins)
+        }
         _ => return unsupported("FROM com mais de uma tabela (JOIN)"),
     };
 
@@ -603,6 +676,8 @@ fn translate_select(s: ast::Select) -> Result<Select> {
 
     Ok(Select {
         from,
+        from_alias,
+        joins,
         projection,
         filter,
         order_by: Vec::new(),

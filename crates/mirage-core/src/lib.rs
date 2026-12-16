@@ -7,6 +7,7 @@ pub mod datetime;
 pub mod error;
 pub mod exec;
 pub mod index;
+mod join;
 pub mod jsonb;
 pub mod plan;
 pub mod prepare;

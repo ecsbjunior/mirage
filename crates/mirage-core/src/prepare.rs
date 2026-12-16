@@ -37,12 +37,23 @@ pub fn prepare(
         outro => (outro, None),
     };
     match interno {
-        Statement::Select(s) => {
-            let origem = match &s.from {
-                Some(name) => Some(db.table_to_read(name, path, session.database())?),
-                None => None,
+        Statement::Select(original) => {
+            // Com JOIN, a inferência anda sobre a consulta resolvida (nomes `alias.coluna`).
+            let resolvida;
+            let (s, vista) = if original.joins.is_empty() {
+                (original, None)
+            } else {
+                let (r, juncao) = crate::join::resolver_consulta(original, db, session)?;
+                resolvida = r;
+                (&resolvida, Some(juncao.vista))
             };
-            let table = origem.as_deref();
+            let origem = match &s.from {
+                Some(name) if vista.is_none() => {
+                    Some(db.table_to_read(name, path, session.database())?)
+                }
+                _ => None,
+            };
+            let table = vista.as_ref().or(origem.as_deref());
             if let Some(f) = &s.filter {
                 inf.walk(f, table, Some(DataType::Bool));
             }
@@ -59,6 +70,11 @@ pub fn prepare(
             }
             if let Some(o) = &s.offset {
                 inf.walk(o, table, Some(DataType::Int8));
+            }
+            for join in &s.joins {
+                if let Some(on) = &join.on {
+                    inf.walk(on, table, Some(DataType::Bool));
+                }
             }
         }
         Statement::Insert {

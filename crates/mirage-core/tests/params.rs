@@ -30,6 +30,8 @@ mod params {
 
     fn select(filter: Option<Expr>, projection: Vec<SelectItem>) -> Statement {
         Statement::Select(Select {
+            from_alias: None,
+            joins: Vec::new(),
             from: Some(TableName::unqualified("t")),
             projection,
             filter,
@@ -77,6 +79,8 @@ mod params {
     fn params_limit_e_int8() {
         let (db, s) = setup();
         let stmt = Statement::Select(Select {
+            from_alias: None,
+            joins: Vec::new(),
             from: Some(TableName::unqualified("t")),
             projection: vec![SelectItem::Wildcard],
             filter: None,
@@ -277,6 +281,8 @@ mod params {
         )
         .unwrap();
         let stmt = Statement::Select(Select {
+            from_alias: None,
+            joins: Vec::new(),
             from: Some(TableName::unqualified("pk_t")),
             projection: vec![SelectItem::Wildcard],
             filter: Some(Expr::Compare {

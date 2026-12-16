@@ -106,6 +106,7 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | Chave estrangeira com `ON UPDATE` diferente de `NO ACTION`, `ON DELETE SET DEFAULT`, `DEFERRABLE` ou `MATCH FULL` | `0A000` | `ON DELETE` aceita `NO ACTION`, `RESTRICT`, `CASCADE` e `SET NULL`. Sem deferrable: a conferência é imediata, não ao fim da transação |
 | `information_schema` | `42P01` | Só `information_schema.tables` e `information_schema.columns`, somente leitura (o que o `hasTable` e o `hasColumn` do knex consultam) |
 | Funções de data (`extract`, `date_trunc`, somas com intervalo) | `42883` ou `0A000` | Só `now()` e `CURRENT_TIMESTAMP` |
+| `JOIN ... ON` (INNER, LEFT) e `CROSS JOIN` | `0A000` para `USING`, `NATURAL`, `RIGHT`, `FULL`, FROM com vírgula e JOIN com subquery | Aceito com colunas qualificadas (`alias.coluna`) e `alias.*`. Erros de nome: `42702`, `42P01`, `42703`, `42712` |
 | `CREATE INDEX` não único | — | Catalogado, mas não acelera consultas ainda. `UNIQUE` é imposto |
 | `CREATE INDEX` com método, `WHERE`, `INCLUDE`, `DESC` | `0A000` | Só colunas simples em `btree` |
 | `ALTER TABLE` além de `ADD COLUMN` e `ADD CONSTRAINT UNIQUE` | `0A000` | Sem `DROP COLUMN`, `RENAME` ou `ALTER COLUMN` |

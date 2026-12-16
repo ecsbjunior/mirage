@@ -49,6 +49,8 @@ fn ids(db: &mut Database, s: &mut Session) -> Result<Vec<i32>, &'static str> {
         db,
         s,
         Statement::Select(Select {
+            from_alias: None,
+            joins: Vec::new(),
             from: Some(TableName::unqualified("t")),
             projection: vec![SelectItem::Wildcard],
             filter: None,

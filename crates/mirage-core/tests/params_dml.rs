@@ -90,6 +90,8 @@ fn update_com_bind_coage_o_valor_para_o_tipo_da_coluna() {
     let r = execute(&mut db, &mut s, bound).unwrap();
     assert_eq!(r.command_tag, "UPDATE 1");
     let sel = Statement::Select(mirage_core::Select {
+        from_alias: None,
+        joins: Vec::new(),
         from: Some(TableName::unqualified("p")),
         projection: vec![mirage_core::SelectItem::Wildcard],
         filter: None,

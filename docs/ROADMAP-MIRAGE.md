@@ -66,6 +66,7 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 - Uma só chave primária por tabela, com 42P16 (commit `95fbd76`).
 - Índice hash na chave primária: lote de 10.000 com PK ficou em 1,02 vez o lote sem PK, antes 2,33 (`bench/resultados/pk-indice.md`).
 - count(*), count(expr), max, min e sum sem GROUP BY (commit `3547ab5`); DISTINCT e GROUP BY continuam pendentes.
+- JOIN: INNER, LEFT e CROSS, com colunas qualificadas e `alias.*`, 2 ou mais tabelas (plano em `docs/PLANO-JOIN.md`). Pendentes: JOIN com subquery no FROM, `USING` e `NATURAL`.
 - LIKE, ILIKE e coalesce (commit `071c5da`).
 - UPDATE e DELETE, com `DEFAULT`, parâmetros, tags do protocolo e knex. C4-U ~70 ms e C4-D ~86 ms por 1000 chamadas (`bench/resultados/dml.md`).
 

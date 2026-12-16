@@ -40,6 +40,8 @@ fn text(s: &str) -> Value {
 
 fn select_all(from: TableName) -> Select {
     Select {
+        from_alias: None,
+        joins: Vec::new(),
         from: Some(from),
         projection: vec![SelectItem::Wildcard],
         filter: None,
@@ -95,6 +97,8 @@ fn fluxo_do_criterio_de_testavel() {
         &mut db,
         &mut s,
         Statement::Select(Select {
+            from_alias: None,
+            joins: Vec::new(),
             from: Some(TableName::unqualified("usuarios")),
             projection: vec![
                 SelectItem::Expr {
@@ -300,6 +304,8 @@ fn where_com_null_nao_retorna_linhas() {
         &mut db,
         &mut s,
         Statement::Select(Select {
+            from_alias: None,
+            joins: Vec::new(),
             from: Some(TableName::unqualified("usuarios")),
             projection: vec![SelectItem::Wildcard],
             filter: Some(Expr::Compare {
@@ -336,6 +342,8 @@ fn order_by_coloca_null_por_ultimo_em_asc_e_primeiro_em_desc() {
             &mut db,
             &mut s,
             Statement::Select(Select {
+                from_alias: None,
+                joins: Vec::new(),
                 from: Some(TableName::unqualified("usuarios")),
                 projection: vec![SelectItem::Expr {
                     expr: Expr::Column("id".into()),
@@ -379,6 +387,8 @@ fn limit_e_offset_janelam_o_resultado() {
         &mut db,
         &mut s,
         Statement::Select(Select {
+            from_alias: None,
+            joins: Vec::new(),
             from: Some(TableName::unqualified("usuarios")),
             projection: vec![SelectItem::Expr {
                 expr: Expr::Column("id".into()),
@@ -402,6 +412,8 @@ fn select_sem_from_avalia_expressao() {
         &mut db,
         &mut s,
         Statement::Select(Select {
+            from_alias: None,
+            joins: Vec::new(),
             from: None,
             projection: vec![SelectItem::Expr {
                 expr: Expr::Literal(Value::Int4(1)),
@@ -427,6 +439,8 @@ fn coluna_inexistente_gera_42703() {
         &mut db,
         &mut s,
         Statement::Select(Select {
+            from_alias: None,
+            joins: Vec::new(),
             from: Some(TableName::unqualified("usuarios")),
             projection: vec![SelectItem::Expr {
                 expr: Expr::Column("nao_existe".into()),

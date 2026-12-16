@@ -7,6 +7,7 @@ use crate::catalog::{
 };
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, Probe};
+use crate::join;
 use crate::plan::{
     Acao, AggFunc, ArithOp, CmpOp, ColumnMeta, ConflictAction, Expr, OnConflict, OrderBy,
     QueryResult, Select, SelectItem, Statement, for_each_expr_mut, visit_mut,
@@ -107,6 +108,7 @@ fn commit(db: &mut Database, session: &mut Session) -> Result<QueryResult> {
 /// Executa um comando sobre `db` (o banco da transação, ou o compartilhado).
 fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
     let stmt = resolve_functions(stmt, db, session)?;
+    let stmt = join::resolver_stmt(stmt, db, session)?;
     match stmt {
         Statement::SetGuc { name, value } => {
             session.set_guc(&name, &value)?;
@@ -296,6 +298,11 @@ fn undefined_function(name: &str) -> Error {
 pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Vec<ColumnMeta>> {
     let db = session.visible(db);
     match stmt {
+        Statement::Select(select) if !select.joins.is_empty() => {
+            let (resolvida, juncao) = join::resolver_consulta(select, db, session)?;
+            check_select(&resolvida, Some(&juncao.vista))?;
+            Ok(projection(&resolvida, Some(&juncao.vista))?.0)
+        }
         Statement::Select(select) => {
             let origem = match &select.from {
                 Some(name) => {
@@ -1117,6 +1124,9 @@ fn check_primary_key(
 }
 
 fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<QueryResult> {
+    if !select.joins.is_empty() {
+        return select_join_rows(db, session, select);
+    }
     let origem = match &select.from {
         Some(name) => Some(db.table_to_read(name, session.search_path(), session.database())?),
         None => None,
@@ -1138,8 +1148,28 @@ fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<Quer
         None => unit_row.iter().collect(),
     };
 
-    // 1. Filtro (WHERE): só entra a linha cuja condição é verdadeira.
-    let mut selected: Vec<&Vec<Value>> = Vec::new();
+    // 1. Filtro (WHERE).
+    let selected = filtrar(select, source, cols)?;
+    concluir(select, table, cols, selected)
+}
+
+/// SELECT com JOIN: resolve os nomes, junta as linhas e segue pelo caminho comum.
+fn select_join_rows(db: &Database, session: &Session, select: &Select) -> Result<QueryResult> {
+    let (resolvida, juncao) = join::resolver_consulta(select, db, session)?;
+    check_select(&resolvida, Some(&juncao.vista))?;
+    let linhas = join::linhas_juntadas(&resolvida, &juncao, db, session)?;
+    let cols = juncao.vista.columns.as_slice();
+    let selected = filtrar(&resolvida, linhas.iter().collect(), cols)?;
+    concluir(&resolvida, Some(&juncao.vista), cols, selected)
+}
+
+/// WHERE: mantém as linhas cuja condição é verdadeira, na ordem recebida.
+fn filtrar<'a>(
+    select: &Select,
+    source: Vec<&'a Vec<Value>>,
+    cols: &[Column],
+) -> Result<Vec<&'a Vec<Value>>> {
+    let mut selected = Vec::new();
     for row in source {
         let keep = match &select.filter {
             None => true,
@@ -1149,7 +1179,16 @@ fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<Quer
             selected.push(row);
         }
     }
+    Ok(selected)
+}
 
+/// Depois do WHERE: agregado, ordenação, limite e projeção. Igual para tabela única e JOIN.
+fn concluir(
+    select: &Select,
+    table: Option<&Table>,
+    cols: &[Column],
+    mut selected: Vec<&Vec<Value>>,
+) -> Result<QueryResult> {
     // Agregação sem GROUP BY: o resultado é uma linha só, calculada sobre as filtradas.
     if is_aggregate_query(select) {
         return aggregate_rows(select, table, cols, &selected);
@@ -1536,7 +1575,7 @@ fn is_aggregate_query(select: &Select) -> bool {
     let agregado = |e: &Expr| matches!(e, Expr::Aggregate { .. });
     select.projection.iter().any(|item| match item {
         SelectItem::Expr { expr, .. } => any_node(expr, &agregado),
-        SelectItem::Wildcard => false,
+        SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => false,
     }) || select.order_by.iter().any(|o| any_node(&o.expr, &agregado))
 }
 
@@ -1948,7 +1987,16 @@ fn coerce_text_literals(stmt: &mut Statement, db: &Database, session: &Session) 
         },
         _ => None,
     };
-    let table = nome.and_then(|n| db.table(&n, session.search_path()).ok());
+    let vista = match &*stmt {
+        Statement::Select(s) if !s.joins.is_empty() => {
+            Some(join::resolver_consulta(s, db, session)?.1.vista)
+        }
+        _ => None,
+    };
+    let table = match &vista {
+        Some(v) => Some(v),
+        None => nome.and_then(|n| db.table(&n, session.search_path()).ok()),
+    };
     let mut failure = None;
     for_each_expr_mut(stmt, &mut |top| {
         visit_mut(top, &mut |node| {
@@ -2017,10 +2065,17 @@ fn projection_of(
                     exprs.push(Expr::Column(c.name.clone()));
                 }
             }
+            SelectItem::QualifiedWildcard(alias) => {
+                return Err(Error::new(
+                    sqlstate::FEATURE_NOT_SUPPORTED,
+                    format!("wildcard de \"{alias}\" fora de um JOIN"),
+                ));
+            }
             SelectItem::Expr { expr, alias } => {
                 let name = match (alias, expr) {
                     (Some(a), _) => a.clone(),
-                    (None, Expr::Column(c)) => c.clone(),
+                    // Num JOIN a coluna chega como `alias.coluna`; o nome de saída é `coluna`.
+                    (None, Expr::Column(c)) => c.rsplit('.').next().unwrap_or(c).to_owned(),
                     (None, Expr::Aggregate { func, .. }) => func.name().to_owned(),
                     (None, Expr::Coalesce(_)) => "coalesce".to_owned(),
                     (None, _) => "?column?".to_owned(),
@@ -2085,7 +2140,7 @@ fn default_outside_insert() -> Error {
     )
 }
 
-fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value> {
+pub(crate) fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value> {
     Ok(match expr {
         Expr::Default => return Err(default_outside_insert()),
         Expr::Like {
@@ -2194,6 +2249,6 @@ fn truth(v: &Value) -> Option<bool> {
 }
 
 /// Só `true` passa no `WHERE`; `false` e `NULL` são descartados.
-fn passes(v: &Value) -> bool {
+pub(crate) fn passes(v: &Value) -> bool {
     matches!(v, Value::Bool(true))
 }

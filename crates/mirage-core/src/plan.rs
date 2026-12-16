@@ -108,7 +108,28 @@ impl AggFunc {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectItem {
     Wildcard,
-    Expr { expr: Expr, alias: Option<String> },
+    /// `alias.*`: todas as colunas de uma fonte do FROM (ver `Select::joins`).
+    QualifiedWildcard(String),
+    Expr {
+        expr: Expr,
+        alias: Option<String>,
+    },
+}
+
+/// Tipo de junção. `CROSS JOIN` é `Inner` sem `on`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinKind {
+    Inner,
+    Left,
+}
+
+/// Tabela juntada no FROM. `on: None` é `CROSS JOIN`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Join {
+    pub kind: JoinKind,
+    pub table: TableName,
+    pub alias: Option<String>,
+    pub on: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,6 +141,10 @@ pub struct OrderBy {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Select {
     pub from: Option<TableName>,
+    /// Alias da tabela do FROM. Sem JOIN, o alias some na tradução (`normalizar_alias`).
+    pub from_alias: Option<String>,
+    /// Tabelas juntadas depois do FROM, em ordem. Vazio em consulta de tabela única.
+    pub joins: Vec<Join>,
     pub projection: Vec<SelectItem>,
     pub filter: Option<Expr>,
     pub order_by: Vec<OrderBy>,

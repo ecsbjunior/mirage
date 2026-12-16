@@ -1,0 +1,139 @@
+# JOIN no SELECT: INNER, LEFT, CROSS, self-join, três tabelas, x.*, *, count(*), erros de
+# nome (42702, 42P01, 42703, 42712) e escopo do ON. Conferido contra o PostgreSQL 17.
+# limpar: j_item, j_ped, j_cli, j_x, j_y
+# Colunas com o mesmo nome não entram em caso de corpus: o runner do Node indexa a linha pelo
+# nome, como o driver pg, e a última coluna de mesmo nome sobrescreve a primeira.
+
+statement ok
+CREATE TABLE j_cli (id int4 PRIMARY KEY, nome text);
+
+statement ok
+CREATE TABLE j_ped (id int4 PRIMARY KEY, cli_id int4, total int4);
+
+statement ok
+CREATE TABLE j_item (id int4 PRIMARY KEY, ped_id int4, qtd int4);
+
+statement ok
+INSERT INTO j_cli VALUES (1, 'ana'), (2, 'bia'), (3, 'caio');
+
+statement ok
+INSERT INTO j_ped VALUES (10, 1, 100), (11, 1, 50), (12, 2, 70), (13, NULL, 5), (14, 9, 1);
+
+statement ok
+INSERT INTO j_item VALUES (1, 10, 2), (2, 10, 3), (3, 12, 1);
+
+statement ok
+CREATE TABLE j_x (a int4, b text);
+
+statement ok
+CREATE TABLE j_y (c int4, d int4);
+
+statement ok
+INSERT INTO j_x VALUES (1, 'x'), (2, 'y');
+
+statement ok
+INSERT INTO j_y VALUES (1, 5), (1, 6), (2, 7);
+
+# INNER JOIN com ON de igualdade, ordenado por coluna qualificada.
+query TI
+SELECT c.nome, p.total FROM j_cli c JOIN j_ped p ON p.cli_id = c.id ORDER BY p.id
+----
+ana	100
+ana	50
+bia	70
+
+# LEFT JOIN: cliente sem pedido sai com NULL nas colunas da direita.
+query TI
+SELECT c.nome, p.id FROM j_cli c LEFT JOIN j_ped p ON p.cli_id = c.id ORDER BY c.id, p.id
+----
+ana	10
+ana	11
+bia	12
+caio	NULL
+
+# WHERE depois do LEFT JOIN: filtra os sem pedido.
+query T
+SELECT c.nome FROM j_cli c LEFT JOIN j_ped p ON p.cli_id = c.id WHERE p.id IS NULL
+----
+caio
+
+# Coluna sem qualificador que só existe numa das tabelas.
+query TI
+SELECT nome, total FROM j_cli c JOIN j_ped p ON p.cli_id = c.id ORDER BY total
+----
+ana	50
+bia	70
+ana	100
+
+# x.* devolve só as colunas da tabela x.
+query III
+SELECT p.* FROM j_cli c JOIN j_ped p ON p.cli_id = c.id ORDER BY p.id
+----
+10	1	100
+11	1	50
+12	2	70
+
+# * devolve as colunas de todas as fontes, na ordem do FROM.
+query ITII
+SELECT * FROM j_x x JOIN j_y y ON y.c = x.a ORDER BY y.d
+----
+1	x	1	5
+1	x	1	6
+2	y	2	7
+
+# count(*) com JOIN.
+query I
+SELECT count(*) FROM j_cli c JOIN j_ped p ON p.cli_id = c.id
+----
+3
+
+# CROSS JOIN: todas as combinações (3 × 5).
+query I
+SELECT count(*) FROM j_cli CROSS JOIN j_ped
+----
+15
+
+# Três tabelas, com ON da terceira usando a segunda.
+query TI
+SELECT c.nome, i.qtd FROM j_cli c JOIN j_ped p ON p.cli_id = c.id JOIN j_item i ON i.ped_id = p.id ORDER BY i.id
+----
+ana	2
+ana	3
+bia	1
+
+# Self-join: pares de pedidos do mesmo cliente.
+query II
+SELECT a.id AS ida, b.id AS idb FROM j_ped a JOIN j_ped b ON b.cli_id = a.cli_id AND b.id > a.id ORDER BY a.id, b.id
+----
+10	11
+
+# LIMIT e OFFSET sobre o resultado do JOIN.
+query I
+SELECT p.id FROM j_cli c JOIN j_ped p ON p.cli_id = c.id ORDER BY p.id LIMIT 2 OFFSET 1
+----
+11
+12
+
+# Coluna qualificada com nome que não existe na tabela do alias: 42703.
+statement error 42703
+SELECT c.zz FROM j_cli c JOIN j_ped p ON p.cli_id = c.id
+
+# Coluna sem qualificador presente nas duas tabelas: 42702.
+statement error 42702
+SELECT id FROM j_cli c JOIN j_ped p ON p.cli_id = c.id
+
+# Alias que não existe no FROM: 42P01.
+statement error 42P01
+SELECT z.nome FROM j_cli c JOIN j_ped p ON p.cli_id = c.id
+
+# wildcard de alias desconhecido: 42P01.
+statement error 42P01
+SELECT z.* FROM j_cli c JOIN j_ped p ON true
+
+# Mesmo alias duas vezes: 42712.
+statement error 42712
+SELECT c.nome FROM j_cli c JOIN j_ped c ON c.id = c.cli_id
+
+# O ON só enxerga as fontes até a própria junção: i ainda não existe nele.
+statement error 42P01
+SELECT c.nome FROM j_cli c JOIN j_ped p ON p.cli_id = i.ped_id JOIN j_item i ON i.ped_id = p.id
