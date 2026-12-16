@@ -107,8 +107,9 @@ fn commit(db: &mut Database, session: &mut Session) -> Result<QueryResult> {
 
 /// Executa um comando sobre `db` (o banco da transação, ou o compartilhado).
 fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
-    let stmt = resolve_functions(stmt, db, session)?;
+    // Antes de tudo: com JOIN, os nomes precisam estar resolvidos para a coerção de literais.
     let stmt = join::resolver_stmt(stmt, db, session)?;
+    let stmt = resolve_functions(stmt, db, session)?;
     match stmt {
         Statement::SetGuc { name, value } => {
             session.set_guc(&name, &value)?;
@@ -1313,6 +1314,17 @@ fn check_select(select: &Select, table: Option<&Table>) -> Result<()> {
             ));
         }
         expect_boolean(check_expr(f, table)?, "WHERE")?;
+    }
+    for join in &select.joins {
+        if let Some(on) = &join.on {
+            if any_node(on, &|e| matches!(e, Expr::Aggregate { .. })) {
+                return Err(Error::new(
+                    sqlstate::GROUPING_ERROR,
+                    "aggregate functions are not allowed in JOIN conditions",
+                ));
+            }
+            expect_boolean(check_expr(on, table)?, "JOIN/ON")?;
+        }
     }
     for o in &select.order_by {
         check_expr(&o.expr, table)?;

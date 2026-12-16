@@ -99,7 +99,16 @@ pub(crate) fn resolver_consulta(
     if let Some(f) = &mut s.filter {
         reescrever(f, &fontes[..total])?;
     }
+    // ORDER BY com nome sem qualificador: o nome de saída tem precedência sobre a coluna de
+    // entrada, como no Postgres. Ex.: `SELECT pm.* ... ORDER BY name` com `name` em duas tabelas.
     for o in &mut s.order_by {
+        if let Expr::Column(nome) = &o.expr
+            && !nome.contains('.')
+            && let Some(saida) = expr_de_saida(&s.projection, nome)?
+        {
+            o.expr = saida;
+            continue;
+        }
         reescrever(&mut o.expr, &fontes[..total])?;
     }
     // Cada `ON` só enxerga as fontes até a própria junção, como no Postgres.
@@ -171,6 +180,36 @@ pub(crate) fn linhas_juntadas(
         linhas = novas;
     }
     Ok(linhas)
+}
+
+/// Expressão do item de projeção cujo nome de saída é `nome`. Igual em todos os itens que casam;
+/// itens diferentes com o mesmo nome dão `42702`, como no Postgres.
+fn expr_de_saida(projecao: &[SelectItem], nome: &str) -> Result<Option<Expr>> {
+    let mut achadas: Vec<&Expr> = Vec::new();
+    for item in projecao {
+        if let SelectItem::Expr { expr, alias } = item {
+            let nome_saida = match (alias, expr) {
+                (Some(a), _) => a.as_str(),
+                (None, Expr::Column(c)) => c.rsplit('.').next().unwrap_or(c),
+                _ => continue,
+            };
+            if nome_saida == nome {
+                achadas.push(expr);
+            }
+        }
+    }
+    match achadas.split_first() {
+        None => Ok(None),
+        Some((primeira, resto)) => {
+            if resto.iter().any(|e| e != primeira) {
+                return Err(Error::new(
+                    sqlstate::AMBIGUOUS_COLUMN,
+                    format!("ORDER BY \"{nome}\" is ambiguous"),
+                ));
+            }
+            Ok(Some((*primeira).clone()))
+        }
+    }
 }
 
 fn colunas_da_fonte(f: &Fonte) -> Vec<SelectItem> {

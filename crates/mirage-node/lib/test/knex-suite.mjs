@@ -374,6 +374,14 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
           [2, null],
         ],
       );
+
+      // Parâmetro dentro do ON (andOnVal gera $n na condição de junção).
+      const comParamNoOn = await knex('jk_a as a')
+        .join('jk_b as b', function () {
+          this.on('b.a_id', '=', 'a.id').andOnVal('b.valor', '>', 6);
+        })
+        .select('a.nome', 'b.valor');
+      assert.deepEqual(comParamNoOn, [{ nome: 'x', valor: 7 }]);
     });
   });
 }

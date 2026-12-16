@@ -552,6 +552,7 @@ fn tabela_do_from(f: &TableFactor) -> Result<(TableName, Option<String>)> {
             };
             Ok((table_name(name)?, alias))
         }
+        TableFactor::Derived { .. } => unsupported("subconsulta no FROM ainda não suportada"),
         _ => unsupported("FROM com função ou hints"),
     }
 }

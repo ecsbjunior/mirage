@@ -316,6 +316,11 @@ pub(crate) fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Exp
             if let Some(e) = &mut s.filter {
                 f(e);
             }
+            for join in &mut s.joins {
+                if let Some(e) = &mut join.on {
+                    f(e);
+                }
+            }
             for o in &mut s.order_by {
                 f(&mut o.expr);
             }

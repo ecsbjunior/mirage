@@ -137,3 +137,40 @@ SELECT c.nome FROM j_cli c JOIN j_ped c ON c.id = c.cli_id
 # O ON só enxerga as fontes até a própria junção: i ainda não existe nele.
 statement error 42P01
 SELECT c.nome FROM j_cli c JOIN j_ped p ON p.cli_id = i.ped_id JOIN j_item i ON i.ped_id = p.id
+
+# ON com condição sobre uma tabela só, além da igualdade.
+query I
+SELECT p.id FROM j_cli c JOIN j_ped p ON p.cli_id = c.id AND c.nome = 'ana' ORDER BY p.id
+----
+10
+11
+
+# Literal de texto numa comparação do ON é convertido para o tipo da coluna.
+query I
+SELECT p.id FROM j_cli c JOIN j_ped p ON p.cli_id = c.id AND p.total > '60' ORDER BY p.id
+----
+10
+12
+
+# Literal de texto no WHERE de um JOIN também é convertido.
+query I
+SELECT p.id FROM j_cli c JOIN j_ped p ON p.cli_id = c.id WHERE total >= '70' ORDER BY p.id
+----
+10
+12
+
+# ORDER BY com nome de saída: `id` é o nome de saída de p.id, então não é ambíguo.
+query I
+SELECT p.id FROM j_cli c JOIN j_ped p ON p.cli_id = c.id ORDER BY id DESC
+----
+12
+11
+10
+
+# ON que não é booleano: 42804.
+statement error 42804
+SELECT c.nome FROM j_cli c JOIN j_ped p ON c.nome
+
+# Agregado numa condição de JOIN: 42803.
+statement error 42803
+SELECT c.nome FROM j_cli c JOIN j_ped p ON count(*) > 0
