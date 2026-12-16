@@ -2,8 +2,8 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 
 use crate::catalog::{
-    Column, ColumnDefault, Database, Table, TableName, agora_para, violacao_insercao,
-    violacao_restricao,
+    ChaveEstrangeira, Column, ColumnDefault, Database, Table, TableName, agora_para, mesma_chave,
+    violacao_insercao, violacao_restricao,
 };
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, Probe};
@@ -496,14 +496,11 @@ fn update(
     check_updated_keys(target, &novas)?;
     check_updated_unique(target, &novas)?;
     let chave_filha = db.locate(table_name, path)?;
+    // Quem aponta para esta tabela não muda por linha: calcula uma vez por comando.
+    let referentes = db.referencias_a(&chave_filha.0, &chave_filha.1);
     for (pos, row) in &novas {
         check_fks_linha(db, target, (&chave_filha.0, &chave_filha.1), row, &[])?;
-        check_chave_pai_atualizada(
-            db,
-            (&chave_filha.0, &chave_filha.1),
-            &target.rows()[*pos],
-            row,
-        )?;
+        check_chave_pai_atualizada(db, &referentes, &target.rows()[*pos], row)?;
     }
     let n = novas.len();
     let linhas = if retorno {
@@ -1441,12 +1438,19 @@ fn check_fks_linha(
             continue;
         }
         let existe = if fk.pai_schema == fs && fk.pai_tabela == ft {
-            filha.contem(&fk.colunas_pai, &valores)
+            // A própria linha conta: auto-referência (`pai` aponta para `id` da mesma linha).
+            let na_propria_linha = fk
+                .colunas_pai
+                .iter()
+                .zip(&valores)
+                .all(|(c, v)| mesma_chave(&linha[*c], v));
+            na_propria_linha
+                || filha.contem(&fk.colunas_pai, &valores)
                 || pendentes.iter().any(|r| {
                     fk.colunas_pai
                         .iter()
                         .zip(&valores)
-                        .all(|(c, v)| r[*c] == *v)
+                        .all(|(c, v)| mesma_chave(&r[*c], v))
                 })
         } else {
             db.tabela_em(&fk.pai_schema, &fk.pai_tabela)
@@ -1463,21 +1467,21 @@ fn check_fks_linha(
 /// é erro (`NO ACTION`/`RESTRICT`).
 fn check_chave_pai_atualizada(
     db: &Database,
-    (ps, pt): (&str, &str),
+    referentes: &[(String, String, ChaveEstrangeira)],
     antiga: &[Value],
     nova: &[Value],
 ) -> Result<()> {
-    for (cs, ct, fk) in db.referencias_a(ps, pt) {
+    for (cs, ct, fk) in referentes {
         let velha: Vec<Value> = fk.colunas_pai.iter().map(|&c| antiga[c].clone()).collect();
         let nova_chave: Vec<Value> = fk.colunas_pai.iter().map(|&c| nova[c].clone()).collect();
         if velha.iter().any(Value::is_null) || velha == nova_chave {
             continue;
         }
-        let Some(filha) = db.tabela_em(&cs, &ct) else {
+        let Some(filha) = db.tabela_em(cs, ct) else {
             continue;
         };
         if filha.contem(&fk.colunas, &velha) {
-            return Err(violacao_restricao(pt, &fk.nome, &ct));
+            return Err(violacao_restricao(&fk.pai_tabela, &fk.nome, ct));
         }
     }
     Ok(())

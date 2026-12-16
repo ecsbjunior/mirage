@@ -169,7 +169,7 @@ fn validar_fk(
         ));
     }
     for (c, p) in colunas.iter().zip(&colunas_pai) {
-        if filha.columns[*c].ty != pai.columns[*p].ty {
+        if !crate::prepare::compatible(filha.columns[*c].ty, pai.columns[*p].ty) {
             return Err(Error::new(
                 sqlstate::DATATYPE_MISMATCH,
                 format!("foreign key constraint \"{nome}\" cannot be implemented"),
@@ -206,6 +206,14 @@ fn verificar_linhas(filha: &Table, fk: &ChaveEstrangeira, pai: &Table) -> Result
         }
     }
     Ok(())
+}
+
+/// Igualdade de chave entre valores de tipos inteiros diferentes (int4 aponta para int8).
+pub(crate) fn mesma_chave(a: &Value, b: &Value) -> bool {
+    match (IndexKey::stored(a), IndexKey::stored(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
 }
 
 /// Violação do lado do pai: DELETE ou UPDATE de chave que a filha ainda referencia.
@@ -287,9 +295,11 @@ impl Table {
                 .collect();
             return chave.is_some_and(|k| idx.holds(&k).is_some());
         }
-        self.rows
-            .iter()
-            .any(|r| cols.iter().zip(valores).all(|(c, v)| r[*c] == *v))
+        self.rows.iter().any(|r| {
+            cols.iter()
+                .zip(valores)
+                .all(|(c, v)| mesma_chave(&r[*c], v))
+        })
     }
 
     /// Estas colunas formam a chave primária ou um índice único (é o que a chave estrangeira pede).

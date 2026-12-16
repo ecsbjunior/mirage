@@ -159,7 +159,7 @@ pub fn bind(prepared: &Prepared, values: Vec<Value>) -> Result<Statement> {
 }
 
 /// Dois tipos podem ser o mesmo parâmetro: iguais, ou ambos numéricos.
-fn compatible(a: DataType, b: DataType) -> bool {
+pub(crate) fn compatible(a: DataType, b: DataType) -> bool {
     let numeric = |t: DataType| {
         matches!(
             t,

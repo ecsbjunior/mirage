@@ -118,10 +118,10 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 return unsupported("ALTER TABLE com IF EXISTS, ONLY ou opções de outro dialeto");
             }
             let table = table_name(&name)?;
-            let ops = operations
-                .iter()
-                .map(alter_op)
-                .collect::<Result<Vec<_>>>()?;
+            let mut ops = Vec::new();
+            for operation in operations {
+                ops.extend(alter_ops(&operation)?);
+            }
             Ok(Statement::AlterTable { table, ops })
         }
         S::Set(ast::Set::SingleAssignment {
@@ -794,9 +794,9 @@ fn column_def(c: &ast::ColumnDef) -> Result<Column> {
     }
     Ok(col)
 }
-
-/// Uma operação de `ALTER TABLE`. Só `ADD COLUMN` por enquanto.
-fn alter_op(op: &ast::AlterTableOperation) -> Result<AlterOp> {
+/// Uma operação de `ALTER TABLE`. `ADD COLUMN` com `UNIQUE` ou `REFERENCES` vira a
+/// operação da coluna seguida das constraints.
+fn alter_ops(op: &ast::AlterTableOperation) -> Result<Vec<AlterOp>> {
     use ast::AlterTableOperation as O;
     match op {
         O::AddColumn {
@@ -812,10 +812,18 @@ fn alter_op(op: &ast::AlterTableOperation) -> Result<AlterOp> {
             if column.serial_next.is_some() {
                 return unsupported("ADD COLUMN de coluna serial");
             }
-            Ok(AlterOp::AddColumn {
+            let uniques = column_uniques(coluna)?;
+            let fks = column_fks(coluna)?;
+            if *if_not_exists && (!uniques.is_empty() || !fks.is_empty()) {
+                return unsupported("ADD COLUMN IF NOT EXISTS com UNIQUE ou REFERENCES");
+            }
+            let mut out = vec![AlterOp::AddColumn {
                 column,
                 if_not_exists: *if_not_exists,
-            })
+            }];
+            out.extend(uniques.into_iter().map(AlterOp::AddUnique));
+            out.extend(fks.into_iter().map(AlterOp::AddForeignKey));
+            Ok(out)
         }
         O::AddConstraint {
             constraint,
@@ -825,16 +833,16 @@ fn alter_op(op: &ast::AlterTableOperation) -> Result<AlterOp> {
                 return unsupported("ADD CONSTRAINT NOT VALID");
             }
             match constraint {
-                ast::TableConstraint::Unique(u) => Ok(AlterOp::AddUnique(unique_spec(u)?)),
-                ast::TableConstraint::ForeignKey(fk) => Ok(AlterOp::AddForeignKey(fk_spec(
+                ast::TableConstraint::Unique(u) => Ok(vec![AlterOp::AddUnique(unique_spec(u)?)]),
+                ast::TableConstraint::ForeignKey(fk) => Ok(vec![AlterOp::AddForeignKey(fk_spec(
                     fk.name.as_ref().map(ident_name),
                     fk.columns.iter().map(ident_name).collect(),
                     fk,
-                )?)),
+                )?)]),
                 _ => unsupported("ADD CONSTRAINT que não é UNIQUE nem FOREIGN KEY"),
             }
         }
-        _ => unsupported("ALTER TABLE com operação que não é ADD COLUMN nem ADD CONSTRAINT UNIQUE"),
+        _ => unsupported("ALTER TABLE com operação que não é ADD COLUMN nem ADD CONSTRAINT"),
     }
 }
 

@@ -1,0 +1,84 @@
+# ALTER TABLE ADD COLUMN com REFERENCES e UNIQUE, auto-referência em uma linha e tipos
+# diferentes na chave. Conferido contra o PostgreSQL 17.
+# limpar: af_pai, af_filho, af_self, af_i8, af_i4, af_u
+
+statement ok
+CREATE TABLE af_pai (id int4 PRIMARY KEY);
+
+statement ok
+INSERT INTO af_pai VALUES (1), (2);
+
+statement ok
+CREATE TABLE af_filho (id int4 PRIMARY KEY);
+
+statement ok
+INSERT INTO af_filho VALUES (10);
+
+# ADD COLUMN com REFERENCES: a linha que já existe é conferida (pai 1 não existe no pai? o valor é NULL).
+statement ok
+ALTER TABLE af_filho ADD COLUMN pai_id int4 REFERENCES af_pai (id);
+
+# Depois, valor inexistente: 23503.
+statement error 23503
+INSERT INTO af_filho VALUES (11, 99);
+
+statement ok
+INSERT INTO af_filho VALUES (12, 2);
+
+statement ok
+CREATE TABLE af_u (id int4 PRIMARY KEY, code int4);
+
+statement ok
+INSERT INTO af_u VALUES (1, 5);
+
+# ADD COLUMN com UNIQUE: as linhas que já existem são conferidas.
+statement ok
+ALTER TABLE af_u ADD COLUMN ref int4 UNIQUE;
+
+statement ok
+INSERT INTO af_u VALUES (2, 6, 1);
+
+statement error 23505
+INSERT INTO af_u VALUES (3, 7, 1);
+
+# Auto-referência: a linha se refere a si mesma no mesmo INSERT.
+statement ok
+CREATE TABLE af_self (id int4 PRIMARY KEY, pai int4 REFERENCES af_self (id));
+
+statement ok
+INSERT INTO af_self VALUES (5, 5);
+
+# Tipos diferentes na chave estrangeira: int4 aponta para int8.
+statement ok
+CREATE TABLE af_i8 (id int8 PRIMARY KEY);
+
+statement ok
+INSERT INTO af_i8 VALUES (1);
+
+statement ok
+CREATE TABLE af_i4 (id int4 PRIMARY KEY, r int4 REFERENCES af_i8 (id));
+
+statement ok
+INSERT INTO af_i4 VALUES (1, 1);
+
+statement error 23503
+INSERT INTO af_i4 VALUES (2, 2);
+
+# Limpeza, na ordem das dependências.
+statement ok
+DROP TABLE af_i4;
+
+statement ok
+DROP TABLE af_i8;
+
+statement ok
+DROP TABLE af_self;
+
+statement ok
+DROP TABLE af_u;
+
+statement ok
+DROP TABLE af_filho CASCADE;
+
+statement ok
+DROP TABLE af_pai;
