@@ -54,7 +54,8 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 
 - Tipo `uuid` (16 bytes, comparação byte a byte, OID 2950 no protocolo, entrada em várias formas com erro 22P02). Commit `25de765`. Corpus `26-uuid.slt`, checado contra PostgreSQL 17.
 - `information_schema.tables` e `information_schema.columns` como views somente leitura, para `hasTable` e `hasColumn` do knex. Commit `ab27b1c`. Corpus `25-information-schema.slt`, checado contra PostgreSQL 17.
-- Pendentes para as migrations do Nimbus: `smallint` e chaves estrangeiras; `gen_random_uuid()` não é usado pelo Nimbus hoje.
+- Alias de tabela no `FROM` (`FROM t AS x`, com `x.coluna` no `WHERE`, `SELECT` e `ORDER BY`) e o tipo `smallint` (valores em `Int4`, faixa checada com 22003). Corpus `27-alias-smallint.slt`, checado contra PostgreSQL 17.
+- Pendentes para as migrations do Nimbus: chaves estrangeiras, `jsonb` e `ON CONFLICT`. `gen_random_uuid()` não é usado pelo Nimbus hoje.
 - DROP TABLE, ALTER TABLE ADD COLUMN, CREATE/DROP INDEX, UNIQUE (inline, de tabela e por ALTER), timestamp e timestamptz, e o knex com DDL e datas (plano em `docs/PLANO-DDL-E-TIMESTAMP.md`, commits `50c5eea`, `0b8a88c`, `db78779`, `9a6edef`, `881c9cc`, `d38f72a`). Índice não único ainda não acelera consultas.
 - Bench após a etapa de índices: C2 lote de 10.000 com PK 104,2 ms (antes 103,7), sem PK 102,3 ms (antes 101,9). Diferença de 0,5%, dentro do limite de 10%.
 - Transações: BEGIN, COMMIT e ROLLBACK, `knex.transaction`, e transação abortada com `25P02` (etapas 1 a 4 de `docs/PLANO-TRANSACOES.md`).

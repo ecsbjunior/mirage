@@ -397,13 +397,14 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
     }
 }
 
-fn translate_query(q: ast::Query) -> Result<Statement> {
+fn translate_query(mut q: ast::Query) -> Result<Statement> {
     if q.with.is_some() || q.fetch.is_some() || !q.locks.is_empty() || q.for_clause.is_some() {
         return unsupported("WITH, FETCH, locks ou FOR em SELECT");
     }
-    let SetExpr::Select(s) = *q.body else {
+    let SetExpr::Select(mut s) = *q.body else {
         return unsupported("SELECT com UNION, VALUES ou subconsulta");
     };
+    normalizar_alias(&mut s, &mut q.order_by)?;
     let select = translate_select(*s)?;
 
     let order_by = match q.order_by {
@@ -483,6 +484,53 @@ fn with_returning(stmt: Statement, returning: Option<&[AstSelectItem]>) -> Resul
     }
 }
 
+/// Alias de tabela num `FROM` simples (`FROM t AS x`). Sem JOIN, o único qualificador válido é
+/// o alias ou o nome da tabela: o alias sai do `FROM` e `x.coluna` vira `coluna`. Outro
+/// qualificador continua sem tradução.
+fn normalizar_alias(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Result<()> {
+    let qualificadores: Vec<String> = match s.from.as_slice() {
+        [t] if t.joins.is_empty() => match &t.relation {
+            TableFactor::Table { name, alias, .. } => {
+                // Com alias, o Postgres só aceita o alias como qualificador.
+                match alias {
+                    Some(a) => {
+                        if !a.columns.is_empty() {
+                            return unsupported("alias de tabela com lista de colunas");
+                        }
+                        vec![ident_name(&a.name)]
+                    }
+                    None => match name.0.last() {
+                        Some(ObjectNamePart::Identifier(i)) => vec![ident_name(i)],
+                        _ => Vec::new(),
+                    },
+                }
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    if qualificadores.is_empty() {
+        return Ok(());
+    }
+    if let [t] = s.from.as_mut_slice()
+        && let TableFactor::Table { alias, .. } = &mut t.relation
+    {
+        *alias = None;
+    }
+    let reescrever = |e: &mut ast::Expr| {
+        if let ast::Expr::CompoundIdentifier(partes) = e
+            && partes.len() == 2
+            && qualificadores.contains(&ident_name(&partes[0]))
+        {
+            *e = ast::Expr::Identifier(partes[1].clone());
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    };
+    let _ = sqlparser::ast::visit_expressions_mut(s, reescrever);
+    let _ = sqlparser::ast::visit_expressions_mut(ordem, reescrever);
+    Ok(())
+}
+
 fn translate_select(s: ast::Select) -> Result<Select> {
     let GroupByExpr::Expressions(groups, modifiers) = &s.group_by else {
         return unsupported("GROUP BY ALL");
@@ -509,7 +557,7 @@ fn translate_select(s: ast::Select) -> Result<Select> {
                 with_hints,
                 ..
             } if with_hints.is_empty() => Some(table_name(name)?),
-            _ => return unsupported("FROM com alias, função ou hints"),
+            _ => return unsupported("FROM com função ou hints"),
         },
         _ => return unsupported("FROM com mais de uma tabela (JOIN)"),
     };
@@ -858,6 +906,7 @@ fn data_type(t: &ast::DataType) -> Result<DataType> {
         T::Text => DataType::Text,
         T::Bool | T::Boolean => DataType::Bool,
         T::Uuid => DataType::Uuid,
+        T::SmallInt(_) | T::Int2(_) => DataType::Int2,
         T::Timestamp(precisao, fuso) => {
             if precisao.is_some() {
                 return unsupported("timestamp(p): precisão informada");

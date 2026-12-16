@@ -5,6 +5,8 @@ use crate::error::{Error, Result, sqlstate};
 /// Tipos SQL suportados no MVP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataType {
+    /// `smallint`. Os valores ficam em `Value::Int4`; a faixa é checada na atribuição.
+    Int2,
     Int4,
     Int8,
     Float8,
@@ -22,6 +24,7 @@ impl DataType {
     /// Nome do tipo como o Postgres exibe.
     pub fn name(self) -> &'static str {
         match self {
+            DataType::Int2 => "smallint",
             DataType::Int4 => "integer",
             DataType::Int8 => "bigint",
             DataType::Float8 => "double precision",
@@ -77,6 +80,9 @@ impl Value {
         }
         match (self, ty) {
             (v @ Value::Int4(_), DataType::Int4) => Ok(v),
+            (Value::Int4(v), DataType::Int2) => small(i64::from(v)),
+            (Value::Int8(v), DataType::Int2) => small(v),
+            (Value::Text(s), DataType::Int2) => parse_text(&s, DataType::Int2).and_then(small),
             (Value::Int4(v), DataType::Int8) => Ok(Value::Int8(i64::from(v))),
             (Value::Int4(v), DataType::Float8) => Ok(Value::Float8(f64::from(v))),
 
@@ -289,6 +295,18 @@ fn type_label(ty: Option<DataType>) -> &'static str {
 
 fn out_of_range() -> Error {
     Error::new(sqlstate::NUMERIC_VALUE_OUT_OF_RANGE, "integer out of range")
+}
+
+/// `smallint`: cabe em 16 bits, guardado como `Int4`.
+fn small(n: i64) -> Result<Value> {
+    i16::try_from(n)
+        .map(|x| Value::Int4(i32::from(x)))
+        .map_err(|_| {
+            Error::new(
+                sqlstate::NUMERIC_VALUE_OUT_OF_RANGE,
+                "smallint out of range",
+            )
+        })
 }
 
 fn invalid_text(s: &str, ty: DataType) -> Error {

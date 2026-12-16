@@ -65,10 +65,12 @@ impl IndexKey {
             return Probe::Nenhuma;
         }
         match (v, col_ty) {
-            (Value::Int4(n), DataType::Int4 | DataType::Int8) => {
+            (Value::Int4(n), DataType::Int2 | DataType::Int4 | DataType::Int8) => {
                 Probe::Key(IndexKey::Int(i64::from(*n)))
             }
-            (Value::Int8(n), DataType::Int4 | DataType::Int8) => Probe::Key(IndexKey::Int(*n)),
+            (Value::Int8(n), DataType::Int2 | DataType::Int4 | DataType::Int8) => {
+                Probe::Key(IndexKey::Int(*n))
+            }
             (Value::Text(s), DataType::Text) => Probe::Key(IndexKey::Text(s.clone())),
             (Value::Bool(b), DataType::Bool) => Probe::Key(IndexKey::Bool(*b)),
             (Value::Uuid(b), DataType::Uuid) => Probe::Key(IndexKey::Uuid(*b)),

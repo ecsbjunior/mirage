@@ -17,7 +17,7 @@ all = { level = "warn", priority = -1 }
 [workspace.dependencies]
 mirage-core = { path = "crates/mirage-core" }
 mirage-sql = { path = "crates/mirage-sql" }
-sqlparser = "0.64"
+sqlparser = { version = "0.64", features = ["visitor"] }
 napi = { version = "3", features = ["serde-json", "async", "tokio_rt"] }
 napi-derive = "3"
 napi-build = "2"

@@ -146,7 +146,7 @@ fn sample_values(types: &[DataType]) -> Vec<Value> {
     types
         .iter()
         .map(|ty| match ty {
-            DataType::Int4 => Value::Int4(0),
+            DataType::Int2 | DataType::Int4 => Value::Int4(0),
             DataType::Int8 => Value::Int8(0),
             DataType::Float8 => Value::Float8(0.0),
             DataType::Text => Value::Text(String::new()),
@@ -166,6 +166,20 @@ fn decode_param(portal: &Portal<Stmt>, idx: usize, ty: DataType) -> PgWireResult
         DataType::Int4 => portal
             .parameter::<i32>(idx, &pg)
             .map(|v| v.map_or(Value::Null, Value::Int4)),
+        DataType::Int2 => {
+            if portal.parameter_format.is_binary(idx) {
+                portal
+                    .parameter::<i16>(idx, &pg)
+                    .map(|v| v.map_or(Value::Null, |n| Value::Int4(i32::from(n))))
+            } else {
+                match portal.parameter::<String>(idx, &Type::TEXT)? {
+                    None => Ok(Value::Null),
+                    Some(s) => {
+                        return Value::from_text(ty, &s).map_err(|e| user_error(&e));
+                    }
+                }
+            }
+        }
         DataType::Int8 => portal
             .parameter::<i64>(idx, &pg)
             .map(|v| v.map_or(Value::Null, Value::Int8)),

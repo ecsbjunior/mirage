@@ -13,6 +13,7 @@ use pgwire::messages::data::DataRow;
 /// OID do protocolo e tamanho (`typlen`) de cada tipo do MVP.
 pub fn pg_type(ty: DataType) -> (Type, i16) {
     match ty {
+        DataType::Int2 => (Type::INT2, 2),
         DataType::Int4 => (Type::INT4, 4),
         DataType::Int8 => (Type::INT8, 8),
         DataType::Float8 => (Type::FLOAT8, 8),
@@ -27,6 +28,7 @@ pub fn pg_type(ty: DataType) -> (Type, i16) {
 /// Tipo do mirage para um OID do protocolo. `None` quando não é um tipo do MVP.
 pub fn data_type_of(oid: &Type) -> Option<DataType> {
     [
+        DataType::Int2,
         DataType::Int4,
         DataType::Int8,
         DataType::Float8,
@@ -76,6 +78,9 @@ fn encode_binary(
     let bin = FieldFormat::Binary;
     match value {
         Value::Null => encoder.encode_field_with_type_and_format(&None::<i32>, ty, bin, opts),
+        Value::Int4(v) if *ty == Type::INT2 => {
+            encoder.encode_field_with_type_and_format(&Some(*v as i16), ty, bin, opts)
+        }
         Value::Int4(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
         Value::Int8(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
         Value::Float8(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),

@@ -160,7 +160,12 @@ pub fn bind(prepared: &Prepared, values: Vec<Value>) -> Result<Statement> {
 
 /// Dois tipos podem ser o mesmo parâmetro: iguais, ou ambos numéricos.
 fn compatible(a: DataType, b: DataType) -> bool {
-    let numeric = |t: DataType| matches!(t, DataType::Int4 | DataType::Int8 | DataType::Float8);
+    let numeric = |t: DataType| {
+        matches!(
+            t,
+            DataType::Int2 | DataType::Int4 | DataType::Int8 | DataType::Float8
+        )
+    };
     let data = |t: DataType| matches!(t, DataType::Timestamp | DataType::TimestampTz);
     a == b || (numeric(a) && numeric(b)) || (data(a) && data(b))
 }

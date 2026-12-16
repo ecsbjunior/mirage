@@ -1211,7 +1211,7 @@ fn check_aggregate(
     match (func, ty) {
         (AggFunc::Max | AggFunc::Min, DataType::Bool) => Err(undefined_aggregate(func, ty)),
         (AggFunc::Max | AggFunc::Min, t) => Ok(Some(t)),
-        (AggFunc::Sum, DataType::Int4) => Ok(Some(DataType::Int8)),
+        (AggFunc::Sum, DataType::Int2 | DataType::Int4) => Ok(Some(DataType::Int8)),
         (AggFunc::Sum, DataType::Float8) => Ok(Some(DataType::Float8)),
         (AggFunc::Sum, DataType::Int8) => Err(Error::new(
             sqlstate::FEATURE_NOT_SUPPORTED,
@@ -1384,7 +1384,10 @@ fn expect_boolean(ty: Option<DataType>, context: &str) -> Result<()> {
 }
 
 fn is_numeric(ty: DataType) -> bool {
-    matches!(ty, DataType::Int4 | DataType::Int8 | DataType::Float8)
+    matches!(
+        ty,
+        DataType::Int2 | DataType::Int4 | DataType::Int8 | DataType::Float8
+    )
 }
 
 /// Dois tipos se comparam se são ambos numéricos ou se são iguais.
