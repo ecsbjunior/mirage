@@ -99,7 +99,9 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | `.timeout(ms, { cancel: true })` | erro do knex | O mirage não cancela consultas em andamento |
 | `float()` / tipo `real` | `0A000` | Use `double` |
 | Parâmetros `Buffer` ou arrays | `0A000` (só `createKnex`) | O `pg` converte arrays em texto antes de enviar, então pelo protocolo não dão erro |
-| `timestamp(p)`, `interval`, `date`, `time` | `0A000` | Só `timestamp` e `timestamptz`, sem precisão informada. Sessão sempre em UTC |
+| `timestamp(p)`, `interval`, `date`, `time` | `0A000` | Só `timestamp`, `timestamptz` e `uuid`, sem precisão informada. Sessão sempre em UTC |
+| `smallint`, `gen_random_uuid()` e chaves estrangeiras (`REFERENCES`, `FOREIGN KEY`) | `0A000` | Ainda não suportados. As migrations do Nimbus usam os dois primeiros e as chaves estrangeiras |
+| `information_schema` | `42P01` | Só `information_schema.tables` e `information_schema.columns`, somente leitura (o que o `hasTable` e o `hasColumn` do knex consultam) |
 | Funções de data (`extract`, `date_trunc`, somas com intervalo) | `42883` ou `0A000` | Só `now()` e `CURRENT_TIMESTAMP` |
 | `CREATE INDEX` não único | — | Catalogado, mas não acelera consultas ainda. `UNIQUE` é imposto |
 | `CREATE INDEX` com método, `WHERE`, `INCLUDE`, `DESC` | `0A000` | Só colunas simples em `btree` |

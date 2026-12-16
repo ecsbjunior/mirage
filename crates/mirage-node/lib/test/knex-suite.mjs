@@ -244,6 +244,37 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       await knex.schema.dropTable('tmp_ts');
     });
 
+    test('hasTable e hasColumn (information_schema por baixo)', async () => {
+      await knex.schema.createTable('tmp_has', (t) => t.integer('a'));
+      assert.equal(await knex.schema.hasTable('tmp_has'), true);
+      assert.equal(await knex.schema.hasTable('tmp_nao_existe'), false);
+      assert.equal(await knex.schema.hasColumn('tmp_has', 'a'), true);
+      assert.equal(await knex.schema.hasColumn('tmp_has', 'b'), false);
+      await knex.schema.dropTable('tmp_has');
+    });
+
+    test('uuid por parâmetro: maiúsculas entram, saída minúscula, where por texto, erros', async () => {
+      await knex.schema.createTable('tmp_uuid', (t) => {
+        t.uuid('id').primary();
+        t.text('nome');
+        t.uuid('codigo').unique();
+      });
+      const up = 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11';
+      await knex('tmp_uuid').insert({ id: up, nome: 'um', codigo: null });
+      const [linha] = await knex('tmp_uuid').where('id', up);
+      assert.equal(linha.id, up.toLowerCase());
+      assert.equal((await knex('tmp_uuid').where('id', up.toLowerCase())).length, 1);
+      await assert.rejects(
+        knex('tmp_uuid').insert({ id: up, nome: 'dup', codigo: null }),
+        (err) => err.code === '23505',
+      );
+      await assert.rejects(
+        knex('tmp_uuid').insert({ id: 'abc', nome: 'x', codigo: null }),
+        (err) => err.code === '22P02',
+      );
+      await knex.schema.dropTable('tmp_uuid');
+    });
+
       try {
         await a.schema.createTable('itens', (t) => t.integer('x'));
         await a('itens').insert({ x: 1 });
