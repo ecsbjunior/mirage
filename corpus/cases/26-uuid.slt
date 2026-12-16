@@ -32,6 +32,14 @@ query T
 SELECT nome FROM u_a WHERE id = '00000000-0000-0000-0000-000000000000'
 ----
 
+# Espaços nas pontas: o Postgres rejeita com 22P02.
+statement error 22P02
+SELECT nome FROM u_a WHERE id = '  a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11  ';
+
+# Hífen fora dos grupos de 4 dígitos: 22P02.
+statement error 22P02
+INSERT INTO u_a VALUES ('a0eebc9-99c0b-4ef8-bb6d-6bb9bd380a88', 'x', NULL);
+
 # Valor inválido: 22P02, como o Postgres.
 statement error 22P02
 INSERT INTO u_a VALUES ('nao-e-uuid', 'x', NULL);

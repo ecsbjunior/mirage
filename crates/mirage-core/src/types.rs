@@ -222,7 +222,7 @@ fn io_text(v: &Value) -> String {
 /// Lê um `uuid` como o Postgres: 32 dígitos hexadecimais, com hífens só depois de cada grupo
 /// de 4 dígitos, e opcionalmente entre chaves. Maiúsculas e minúsculas valem igual.
 pub fn parse_uuid(texto: &str) -> Option<[u8; 16]> {
-    let t = texto.trim();
+    let t = texto;
     let t = match t.strip_prefix('{') {
         Some(resto) => resto.strip_suffix('}')?,
         None => t,
