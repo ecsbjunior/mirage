@@ -164,28 +164,123 @@ pub(crate) fn resolver_stmt(
 }
 
 /// Junta as linhas das fontes na ordem do FROM. Laço aninhado: O(n × m) por JOIN.
+/// Separa o WHERE (já resolvido) em predicados empurrados para cada fonte e no resto. Um
+/// conjunto `AND` só cita uma fonte, e ela aceita o empurrão: a base, ou a juntada por INNER
+/// (numa LEFT, o lado nulável não pode ser filtrado antes do join). `pre[i]` é o filtro da
+/// fonte `i`; o resto fica no WHERE, avaliado depois do join.
+pub(crate) fn empurrar_filtro(
+    select: &Select,
+    juncao: &Juncao,
+) -> (Vec<Option<Expr>>, Option<Expr>) {
+    let mut pre: Vec<Option<Expr>> = vec![None; juncao.fontes.len()];
+    let mut resto: Vec<Expr> = Vec::new();
+    let mut conjuntos = Vec::new();
+    if let Some(f) = &select.filter {
+        separar_and(f, &mut conjuntos);
+    }
+    for c in conjuntos {
+        let idxs: Vec<Option<usize>> = colunas_de(&c)
+            .iter()
+            .map(|nome| {
+                let alias = nome.split_once('.').map_or(nome.as_str(), |(a, _)| a);
+                juncao.fontes.iter().position(|f| f.alias == alias)
+            })
+            .collect();
+        let unico = match idxs.as_slice() {
+            [Some(i), rest @ ..] if rest.iter().all(|x| *x == Some(*i)) => Some(*i),
+            _ => None,
+        };
+        // Sem coluna, o conjunto é constante: fica no WHERE.
+        let aceita = |i: usize| i == 0 || select.joins[i - 1].kind == JoinKind::Inner;
+        match unico {
+            Some(i) if aceita(i) => {
+                pre[i] = Some(match pre[i].take() {
+                    None => c,
+                    Some(antes) => Expr::And(Box::new(antes), Box::new(c)),
+                });
+            }
+            _ => resto.push(c),
+        }
+    }
+    let resto = resto
+        .into_iter()
+        .reduce(|a, b| Expr::And(Box::new(a), Box::new(b)));
+    (pre, resto)
+}
+
+fn separar_and(e: &Expr, saida: &mut Vec<Expr>) {
+    match e {
+        Expr::And(a, b) => {
+            separar_and(a, saida);
+            separar_and(b, saida);
+        }
+        outro => saida.push(outro.clone()),
+    }
+}
+
+/// Nomes de coluna citados pela expressão.
+fn colunas_de(e: &Expr) -> Vec<String> {
+    let acc = std::cell::RefCell::new(Vec::new());
+    crate::exec::any_node(e, &|n| {
+        if let Expr::Column(c) = n {
+            acc.borrow_mut().push(c.clone());
+        }
+        false
+    });
+    acc.into_inner()
+}
+
+/// Linhas de uma fonte que passam pelo filtro empurrado. Sem filtro, devolve as linhas.
+fn filtra_fonte(
+    rows: &[Vec<Value>],
+    f: &Fonte,
+    pred: Option<&Expr>,
+    cols: &[Column],
+) -> Result<Vec<Vec<Value>>> {
+    let Some(p) = pred else {
+        return Ok(rows.to_vec());
+    };
+    let ate = f.offset + f.largura;
+    let mut saida = Vec::new();
+    for r in rows {
+        // A expressão usa posições da tabela virtual: a linha da fonte vai no seu offset.
+        let mut virtual_row = vec![Value::Null; ate];
+        for (dst, v) in virtual_row[f.offset..].iter_mut().zip(r) {
+            *dst = v.clone();
+        }
+        if passes(&eval(p, &virtual_row, &cols[..ate])?) {
+            saida.push(r.clone());
+        }
+    }
+    Ok(saida)
+}
+
 pub(crate) fn linhas_juntadas(
     select: &Select,
     juncao: &Juncao,
     db: &Database,
     session: &Session,
+    pre: &[Option<Expr>],
 ) -> Result<Vec<Vec<Value>>> {
     let base = select
         .from
         .as_ref()
         .ok_or_else(|| Error::new(sqlstate::SYNTAX_ERROR, "JOIN sem tabela no FROM"))?;
     let t0 = db.table_to_read(base, session.search_path(), session.database())?;
-    let mut linhas: Vec<Vec<Value>> = t0.rows().to_vec();
+    let cols_vista = juncao.vista.columns.as_slice();
+    let mut linhas: Vec<Vec<Value>> =
+        filtra_fonte(t0.rows(), &juncao.fontes[0], pre[0].as_ref(), cols_vista)?;
 
     for (j, join) in select.joins.iter().enumerate() {
         let t = db.table_to_read(&join.table, session.search_path(), session.database())?;
         let f = &juncao.fontes[j + 1];
         let ate = f.offset + f.largura;
         let cols = &juncao.vista.columns[..ate];
+        let direitas = filtra_fonte(t.rows(), f, pre[j + 1].as_ref(), cols)?;
         let mut novas: Vec<Vec<Value>> = Vec::new();
         for esq in &linhas {
             let mut casou = false;
-            for dir in t.rows() {
+            for dir in &direitas {
                 let mut junta = Vec::with_capacity(ate);
                 junta.extend_from_slice(esq);
                 junta.extend_from_slice(dir);

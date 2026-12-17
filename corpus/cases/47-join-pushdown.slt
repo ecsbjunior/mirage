@@ -1,0 +1,77 @@
+# WHERE com predicado de uma só tabela sobre JOIN: o filtro pode ser empurrado para a tabela
+# antes do join, mas em LEFT JOIN o lado nulável não pode. Conferido contra o PostgreSQL 17.
+# transacao-propria
+# limpar: jp_g, jp_gc, jp_c
+
+statement ok
+CREATE TABLE jp_g (id int4 PRIMARY KEY, nome text);
+
+statement ok
+CREATE TABLE jp_gc (id int4 PRIMARY KEY, group_id int4, company_id int4);
+
+statement ok
+INSERT INTO jp_g VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd');
+
+statement ok
+INSERT INTO jp_gc VALUES (10, 1, 7), (11, 1, 8), (12, 2, 7), (13, 3, 8), (14, 3, 7);
+
+# Predicado só na tabela da direita, em INNER: empurrado para jp_gc.
+query T
+SELECT g.nome FROM jp_g g JOIN jp_gc gc ON g.id = gc.group_id WHERE gc.company_id = 7 ORDER BY g.nome, gc.id
+----
+a
+b
+c
+
+# Predicado só na base, em INNER.
+query T
+SELECT g.nome FROM jp_g g JOIN jp_gc gc ON g.id = gc.group_id WHERE g.nome <> 'b' AND gc.company_id = 8 ORDER BY gc.id
+----
+a
+c
+
+# LEFT JOIN: WHERE no lado nulável tem de ver as linhas com NULL (o grupo 4 não tem empresas).
+query T
+SELECT g.nome FROM jp_g g LEFT JOIN jp_gc gc ON g.id = gc.group_id WHERE gc.company_id IS NULL
+----
+d
+
+query T
+SELECT g.nome FROM jp_g g LEFT JOIN jp_gc gc ON g.id = gc.group_id WHERE gc.company_id = 7 ORDER BY g.nome, gc.id
+----
+a
+b
+c
+
+# LEFT JOIN com predicado na base: pode ser empurrado, e o resultado não muda.
+query T
+SELECT g.nome FROM jp_g g LEFT JOIN jp_gc gc ON g.id = gc.group_id WHERE g.id >= 3 ORDER BY g.nome, gc.id
+----
+c
+c
+d
+
+# Predicado que cita duas tabelas: fica no WHERE.
+query T
+SELECT g.nome FROM jp_g g JOIN jp_gc gc ON g.id = gc.group_id WHERE gc.company_id = g.id + 6 ORDER BY g.nome, gc.id
+----
+a
+
+# Predicado sem coluna (constante) não é empurrado.
+query I
+SELECT count(*) FROM jp_g g JOIN jp_gc gc ON g.id = gc.group_id WHERE 1 = 1
+----
+5
+
+# Três tabelas, predicado na do meio.
+statement ok
+CREATE TABLE jp_c (id int4 PRIMARY KEY, sigla text);
+
+statement ok
+INSERT INTO jp_c VALUES (7, 'X'), (8, 'Y');
+
+query T
+SELECT c.sigla FROM jp_g g JOIN jp_gc gc ON g.id = gc.group_id JOIN jp_c c ON c.id = gc.company_id WHERE gc.company_id = 8 ORDER BY gc.id
+----
+Y
+Y

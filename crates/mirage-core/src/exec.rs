@@ -1416,7 +1416,11 @@ fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<Quer
 fn select_join_rows(db: &Database, session: &Session, select: &Select) -> Result<QueryResult> {
     let (resolvida, juncao) = join::resolver_consulta(select, db, session)?;
     check_select(&resolvida, Some(&juncao.vista))?;
-    let linhas = join::linhas_juntadas(&resolvida, &juncao, db, session)?;
+    // Predicados de uma só fonte filtram a fonte antes do join; o resto fica no WHERE.
+    let (pre, resto) = join::empurrar_filtro(&resolvida, &juncao);
+    let linhas = join::linhas_juntadas(&resolvida, &juncao, db, session, &pre)?;
+    let mut resolvida = resolvida;
+    resolvida.filter = resto;
     let cols = juncao.vista.columns.as_slice();
     let selected = filtrar(&resolvida, linhas.iter().collect(), cols)?;
     concluir(&resolvida, Some(&juncao.vista), cols, selected)

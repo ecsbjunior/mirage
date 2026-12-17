@@ -68,3 +68,17 @@ Custo: O(n × m) por JOIN. Para os volumes de teste e de bench isso basta. Otimi
 - Clippy, testes do workspace, corpus, fidelidade, suites Node (memória e protocolo).
 - Bench: o caminho de tabela única não pode mudar (C2/C4).
 - Clone do Nimbus: quantas das 92 falhas passam, e quantas só migram para o bloqueio de GROUP BY ou DISTINCT.
+
+## Empurrar o WHERE para as fontes
+
+O WHERE era aplicado só depois do join, sobre o produto das tabelas. Agora, cada conjunto `AND`
+que cita uma só fonte filtra essa fonte antes do join (`join::empurrar_filtro`). A base sempre
+aceita; uma tabela juntada só aceita se o join for INNER, porque no LEFT o lado nulável precisa
+ver as linhas com NULL. O resto continua no WHERE.
+
+Medido com 256 grupos e 16 384 vínculos, filtrando por empresa: 1877 ms para 21 ms no binding de
+debug, e 376 ms para 5 ms em release. Corpus `47-join-pushdown.slt`, conferido no PG17.
+
+Limite: um predicado empurrado é avaliado em todas as linhas da fonte, inclusive nas que não
+entrariam no join. Um erro de execução (divisão por zero, por exemplo) pode aparecer por causa
+de uma linha que o join descartaria. O PG também pode avaliar nessa ordem.
