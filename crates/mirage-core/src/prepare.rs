@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use crate::catalog::{Database, Table};
 use crate::error::{Error, Result, sqlstate};
 use crate::plan::{
-    AggFunc, ConflictAction, Distinct, Expr, SelectItem, Statement, for_each_expr_mut,
+    AggFunc, ConflictAction, Distinct, Expr, Select, SelectItem, Statement, for_each_expr_mut,
+    for_each_root_mut,
 };
 use crate::session::Session;
 use crate::types::{DataType, Value};
@@ -40,55 +41,7 @@ pub fn prepare(
     };
     match interno {
         Statement::Select(original) => {
-            // Com JOIN, a inferência anda sobre a consulta resolvida (nomes `alias.coluna`).
-            let resolvida;
-            let (s, vista) = if original.joins.is_empty() {
-                (original.as_ref(), None)
-            } else {
-                let (r, juncao) = crate::join::resolver_consulta(original, db, session)?;
-                resolvida = r;
-                (&resolvida, Some(juncao.vista))
-            };
-            let origem = match &s.from {
-                Some(name) if vista.is_none() => {
-                    Some(db.table_to_read(name, path, session.database())?)
-                }
-                _ => None,
-            };
-            let table = vista.as_ref().or(origem.as_deref());
-            if let Some(f) = &s.filter {
-                inf.walk(f, table, Some(DataType::Bool));
-            }
-            for o in &s.order_by {
-                inf.walk(&o.expr, table, None);
-            }
-            for g in &s.group_by {
-                inf.walk(g, table, None);
-            }
-            if let Some(h) = &s.having {
-                inf.walk(h, table, Some(DataType::Bool));
-            }
-            if let Some(Distinct::Em(exprs)) = &s.distinct {
-                for e in exprs {
-                    inf.walk(e, table, None);
-                }
-            }
-            for item in &s.projection {
-                if let SelectItem::Expr { expr, .. } = item {
-                    inf.walk(expr, table, None);
-                }
-            }
-            if let Some(l) = &s.limit {
-                inf.walk(l, table, Some(DataType::Int8));
-            }
-            if let Some(o) = &s.offset {
-                inf.walk(o, table, Some(DataType::Int8));
-            }
-            for join in &s.joins {
-                if let Some(on) = &join.on {
-                    inf.walk(on, table, Some(DataType::Bool));
-                }
-            }
+            inferir_select(&mut inf, original, db, path, session)?;
         }
         Statement::Insert {
             table: name,
@@ -152,6 +105,11 @@ pub fn prepare(
         }
     }
 
+    // Subconsultas achadas durante a inferência, cada uma com a própria tabela.
+    while let Some(sub) = inf.subs.pop() {
+        inferir_select(&mut inf, &sub, db, path, session)?;
+    }
+
     let count = inf.max.max(declared.len());
     let mut param_types = Vec::with_capacity(count);
     for n in 1..=count {
@@ -208,10 +166,71 @@ pub(crate) fn compatible(a: DataType, b: DataType) -> bool {
     a == b || (numeric(a) && numeric(b)) || (data(a) && data(b))
 }
 
+/// Infere os tipos dos parâmetros de uma consulta `SELECT`. As subconsultas de `IN` são
+/// anotadas em `inf.subs` e inferidas depois, cada uma com a própria tabela.
+fn inferir_select(
+    inf: &mut Inference,
+    original: &Select,
+    db: &Database,
+    path: &[String],
+    session: &Session,
+) -> Result<()> {
+    // Com JOIN, a inferência anda sobre a consulta resolvida (nomes `alias.coluna`).
+    let resolvida;
+    let (s, vista) = if original.joins.is_empty() {
+        (original, None)
+    } else {
+        let (r, juncao) = crate::join::resolver_consulta(original, db, session)?;
+        resolvida = r;
+        (&resolvida, Some(juncao.vista))
+    };
+    let origem = match &s.from {
+        Some(name) if vista.is_none() => Some(db.table_to_read(name, path, session.database())?),
+        _ => None,
+    };
+    let table = vista.as_ref().or(origem.as_deref());
+    if let Some(f) = &s.filter {
+        inf.walk(f, table, Some(DataType::Bool));
+    }
+    for o in &s.order_by {
+        inf.walk(&o.expr, table, None);
+    }
+    for g in &s.group_by {
+        inf.walk(g, table, None);
+    }
+    if let Some(h) = &s.having {
+        inf.walk(h, table, Some(DataType::Bool));
+    }
+    if let Some(Distinct::Em(exprs)) = &s.distinct {
+        for e in exprs {
+            inf.walk(e, table, None);
+        }
+    }
+    for item in &s.projection {
+        if let SelectItem::Expr { expr, .. } = item {
+            inf.walk(expr, table, None);
+        }
+    }
+    if let Some(l) = &s.limit {
+        inf.walk(l, table, Some(DataType::Int8));
+    }
+    if let Some(o) = &s.offset {
+        inf.walk(o, table, Some(DataType::Int8));
+    }
+    for join in &s.joins {
+        if let Some(on) = &join.on {
+            inf.walk(on, table, Some(DataType::Bool));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Inference {
     hints: BTreeMap<usize, Vec<DataType>>,
     max: usize,
+    /// Subconsultas de `IN` ainda não inferidas.
+    subs: Vec<Select>,
 }
 
 impl Inference {
@@ -252,6 +271,10 @@ impl Inference {
             Expr::Like { expr, pattern, .. } => {
                 self.walk(expr, table, Some(DataType::Text));
                 self.walk(pattern, table, Some(DataType::Text));
+            }
+            Expr::InSubquery { expr, select, .. } => {
+                self.walk(expr, table, None);
+                self.subs.push((**select).clone());
             }
             Expr::Coalesce(args) => {
                 for a in args {
@@ -320,6 +343,10 @@ fn substitute(e: &mut Expr, values: &[Value]) {
             for a in args {
                 substitute(a, values);
             }
+        }
+        Expr::InSubquery { expr, select, .. } => {
+            substitute(expr, values);
+            for_each_root_mut(select, &mut |r| substitute(r, values));
         }
         Expr::Call { args, .. } => {
             for a in args.iter_mut() {

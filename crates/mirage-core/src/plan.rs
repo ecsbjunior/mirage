@@ -63,6 +63,13 @@ pub enum Expr {
         name: Box<str>,
         args: Box<[Expr]>,
     },
+    /// `expr [NOT] IN (SELECT ...)` com subconsulta não correlacionada. Antes de executar, o
+    /// executor troca a subconsulta pelos seus valores, como uma lista de comparações.
+    InSubquery {
+        expr: Box<Expr>,
+        select: Box<Select>,
+        negated: bool,
+    },
 }
 
 /// `ON CONFLICT` de um INSERT.
@@ -330,43 +337,48 @@ pub struct QueryResult {
 }
 
 /// Aplica `f` a cada expressão de topo do comando (sem descer nas subexpressões).
+/// Chama `f` em cada expressão de primeiro nível de uma consulta (filtro, junções, agrupamento,
+/// HAVING, DISTINCT ON, ordenação, projeção, limite e deslocamento). Não desce para dentro das
+/// expressões nem para subconsultas.
+pub(crate) fn for_each_root_mut(s: &mut Select, f: &mut dyn FnMut(&mut Expr)) {
+    if let Some(e) = &mut s.filter {
+        f(e);
+    }
+    for join in &mut s.joins {
+        if let Some(e) = &mut join.on {
+            f(e);
+        }
+    }
+    for g in &mut s.group_by {
+        f(g);
+    }
+    if let Some(e) = &mut s.having {
+        f(e);
+    }
+    if let Some(Distinct::Em(exprs)) = &mut s.distinct {
+        for e in exprs {
+            f(e);
+        }
+    }
+    for o in &mut s.order_by {
+        f(&mut o.expr);
+    }
+    for item in &mut s.projection {
+        if let SelectItem::Expr { expr, .. } = item {
+            f(expr);
+        }
+    }
+    if let Some(e) = &mut s.limit {
+        f(e);
+    }
+    if let Some(e) = &mut s.offset {
+        f(e);
+    }
+}
+
 pub(crate) fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
     match stmt {
-        Statement::Select(s) => {
-            if let Some(e) = &mut s.filter {
-                f(e);
-            }
-            for join in &mut s.joins {
-                if let Some(e) = &mut join.on {
-                    f(e);
-                }
-            }
-            for g in &mut s.group_by {
-                f(g);
-            }
-            if let Some(e) = &mut s.having {
-                f(e);
-            }
-            if let Some(Distinct::Em(exprs)) = &mut s.distinct {
-                for e in exprs {
-                    f(e);
-                }
-            }
-            for o in &mut s.order_by {
-                f(&mut o.expr);
-            }
-            for item in &mut s.projection {
-                if let SelectItem::Expr { expr, .. } = item {
-                    f(expr);
-                }
-            }
-            if let Some(e) = &mut s.limit {
-                f(e);
-            }
-            if let Some(e) = &mut s.offset {
-                f(e);
-            }
-        }
+        Statement::Select(s) => for_each_root_mut(s, f),
         Statement::Insert {
             rows, on_conflict, ..
         } => {
@@ -438,6 +450,8 @@ pub(crate) fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             }
         }
         Expr::Not(x) | Expr::IsNull { expr: x, .. } => visit_mut(x, f),
+        // Só a expressão à esquerda: a subconsulta tem escopo próprio (outras tabelas).
+        Expr::InSubquery { expr, .. } => visit_mut(expr, f),
         Expr::And(a, b) | Expr::Or(a, b) => {
             visit_mut(a, f);
             visit_mut(b, f);

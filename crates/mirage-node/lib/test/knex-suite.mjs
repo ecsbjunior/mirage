@@ -471,5 +471,30 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         [[9, 1], [13, 2]],
       );
     });
+
+    test('whereIn com subconsulta e parâmetro dentro dela', async () => {
+      await knex.schema.createTable('kin_a', (t) => {
+        t.integer('id').primary();
+      });
+      await knex.schema.createTable('kin_b', (t) => {
+        t.integer('id').primary();
+        t.integer('ref');
+        t.integer('tipo');
+      });
+      await knex('kin_a').insert([{ id: 1 }, { id: 2 }, { id: 3 }]);
+      await knex('kin_b').insert([
+        { id: 10, ref: 1, tipo: 7 },
+        { id: 11, ref: 2, tipo: 8 },
+        { id: 12, ref: 3, tipo: 7 },
+      ]);
+      const linhas = await knex('kin_a')
+        .whereIn('id', knex('kin_b').select('ref').where('tipo', 7))
+        .orderBy('id');
+      assert.deepEqual(linhas.map((r) => r.id), [1, 3]);
+      const fora = await knex('kin_a')
+        .whereNotIn('id', knex('kin_b').select('ref').where('tipo', 7))
+        .orderBy('id');
+      assert.deepEqual(fora.map((r) => r.id), [2]);
+    });
   });
 }

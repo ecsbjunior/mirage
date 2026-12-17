@@ -709,6 +709,21 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             _ => Expr::Literal(literal(e)?),
         },
         E::Nested(inner) => expr(inner)?,
+        E::In {
+            expr: inner,
+            target: ast::InTarget::Subquery(subquery),
+            negated,
+            ..
+        } => {
+            let Statement::Select(select) = translate_query((**subquery).clone())? else {
+                return unsupported("subconsulta de IN");
+            };
+            Expr::InSubquery {
+                expr: Box::new(expr(inner)?),
+                select,
+                negated: *negated,
+            }
+        }
         E::Function(f) if is_aggregate_name(f) => aggregate_call(f)?,
         E::Function(f) if is_named(f, "coalesce") => coalesce_call(f)?,
         E::Like {

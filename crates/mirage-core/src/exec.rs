@@ -108,9 +108,7 @@ fn commit(db: &mut Database, session: &mut Session) -> Result<QueryResult> {
 
 /// Executa um comando sobre `db` (o banco da transação, ou o compartilhado).
 fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
-    // Antes de tudo: com JOIN, os nomes precisam estar resolvidos para a coerção de literais.
-    let stmt = join::resolver_stmt(stmt, db, session)?;
-    let stmt = resolve_functions(stmt, db, session)?;
+    let stmt = preparar(stmt, db, session)?;
     match stmt {
         Statement::SetGuc { name, value } => {
             session.set_guc(&name, &value)?;
@@ -1256,6 +1254,72 @@ fn concluir(
     })
 }
 
+/// Prepara um statement para a execução: resolve JOIN e funções (com a coerção de literais, que
+/// precisa dos nomes resolvidos) e troca as subconsultas de `IN` pelos seus valores.
+fn preparar(stmt: Statement, db: &Database, session: &Session) -> Result<Statement> {
+    let stmt = join::resolver_stmt(stmt, db, session)?;
+    let mut stmt = resolve_functions(stmt, db, session)?;
+    let mut erro = None;
+    for_each_expr_mut(&mut stmt, &mut |top| {
+        visit_mut(top, &mut |e| {
+            if erro.is_none()
+                && let Err(err) = materializar_in(e, db, session)
+            {
+                erro = Some(err);
+            }
+        });
+    });
+    match erro {
+        Some(err) => Err(err),
+        None => Ok(stmt),
+    }
+}
+
+/// `expr [NOT] IN (SELECT ...)` vira `expr = v1 OR expr = v2 ...`, com os valores da
+/// subconsulta, que roda uma vez (não é correlacionada). Lista vazia dá falso; `NOT` a inverte.
+fn materializar_in(e: &mut Expr, db: &Database, session: &Session) -> Result<()> {
+    let Expr::InSubquery {
+        expr,
+        select,
+        negated,
+    } = e
+    else {
+        return Ok(());
+    };
+    let Statement::Select(sub) = preparar(Statement::Select(select.clone()), db, session)? else {
+        return Err(Error::new(
+            sqlstate::FEATURE_NOT_SUPPORTED,
+            "feature not supported: subconsulta de IN",
+        ));
+    };
+    let resultado = select_rows(db, session, &sub)?;
+    if resultado.columns.len() != 1 {
+        return Err(Error::new(
+            sqlstate::SYNTAX_ERROR,
+            "subquery has too many columns",
+        ));
+    }
+    let mut cadeia: Option<Expr> = None;
+    for linha in resultado.rows {
+        let igual = Expr::Compare {
+            op: CmpOp::Eq,
+            left: expr.clone(),
+            right: Box::new(Expr::Literal(linha[0].clone())),
+        };
+        cadeia = Some(match cadeia {
+            None => igual,
+            Some(antes) => Expr::Or(Box::new(antes), Box::new(igual)),
+        });
+    }
+    let troca = cadeia.unwrap_or(Expr::Literal(Value::Bool(false)));
+    *e = if *negated {
+        Expr::Not(Box::new(troca))
+    } else {
+        troca
+    };
+    Ok(())
+}
+
 /// Posições das linhas que podem casar com o filtro, pelo índice da chave primária.
 /// `None` quer dizer varredura completa. O filtro inteiro é avaliado depois sobre essas linhas,
 /// então o resultado é o mesmo da varredura.
@@ -1445,6 +1509,10 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
             Some(DataType::Bool)
         }
         Expr::Call { name, args } => check_call(name, args, table)?,
+        Expr::InSubquery { expr, .. } => {
+            check_expr(expr, table)?;
+            Some(DataType::Bool)
+        }
         Expr::Coalesce(args) => {
             let mut tipo: Option<DataType> = None;
             for a in args {
@@ -1701,6 +1769,7 @@ pub(crate) fn any_node(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
         Expr::Like { expr, pattern, .. } => any_node(expr, pred) || any_node(pattern, pred),
         Expr::Coalesce(xs) => xs.iter().any(|x| any_node(x, pred)),
         Expr::Call { args, .. } => args.iter().any(|x| any_node(x, pred)),
+        Expr::InSubquery { expr, .. } => any_node(expr, pred),
         Expr::Arith { left, right, .. } => any_node(left, pred) || any_node(right, pred),
         Expr::Column(_)
         | Expr::Literal(_)
@@ -2256,6 +2325,12 @@ pub(crate) fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value>
                 }
                 _ => return Err(undefined_like(DataType::Int4)),
             }
+        }
+        Expr::InSubquery { .. } => {
+            return Err(Error::new(
+                sqlstate::FEATURE_NOT_SUPPORTED,
+                "feature not supported: IN (SELECT ...) fora da execução da consulta",
+            ));
         }
         Expr::Call { name, args } => {
             let vals = args

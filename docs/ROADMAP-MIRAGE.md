@@ -69,6 +69,7 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 - count(*), count(expr), max, min e sum sem GROUP BY (commit `3547ab5`).
 - GROUP BY com expressões, HAVING (com parâmetros), DISTINCT e DISTINCT ON, com a regra de dependência pela chave primária (commits `714c80a` e `5516991`, plano em `docs/PLANO-GROUP-BY.md`). Pendentes: `GROUP BY` por posição ou alias, `ROLLUP`/`CUBE`, dependência pela chave dentro de JOIN, e funções de data em GROUP BY (`DATE_PART`, `DATE_TRUNC`).
 - JOIN: INNER, LEFT e CROSS, com colunas qualificadas e `alias.*`, 2 ou mais tabelas (plano em `docs/PLANO-JOIN.md`). Pendentes: JOIN com subquery no FROM, `USING` e `NATURAL`.
+- `IN (SELECT ...)` com subconsulta não correlacionada, em SELECT, UPDATE e DELETE (plano em `docs/PLANO-SUBCONSULTA-IN.md`, corpus `38-in-subconsulta.slt`).
 - `date_part` e `date_trunc` com os campos usuais, para `timestamp` e `timestamptz` (plano em `docs/PLANO-DATE-PART.md`, corpus `37-date-part.slt`).
 - LIKE, ILIKE e coalesce (commit `071c5da`).
 - UPDATE e DELETE, com `DEFAULT`, parâmetros, tags do protocolo e knex. C4-U ~70 ms e C4-D ~86 ms por 1000 chamadas (`bench/resultados/dml.md`).

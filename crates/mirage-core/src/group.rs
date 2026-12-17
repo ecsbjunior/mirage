@@ -163,6 +163,12 @@ fn substituir(e: &Expr, ctx: &Ctx, grupo: &Grupo) -> Result<Expr> {
             };
             Expr::Literal(valor)
         }
+        Expr::InSubquery { .. } => {
+            return Err(Error::new(
+                sqlstate::FEATURE_NOT_SUPPORTED,
+                "feature not supported: IN (SELECT ...) em consulta agrupada",
+            ));
+        }
         Expr::Column(c) => return Err(coluna_fora_do_grupo(c)),
         Expr::Literal(_) | Expr::Param(_) | Expr::Default | Expr::Function(_) => e.clone(),
         Expr::Not(x) => Expr::Not(Box::new(r(x)?)),
@@ -242,6 +248,7 @@ fn verificar_agrupamento(e: &Expr, chaves: &[Expr], dep: &[String]) -> Result<()
         }
         Expr::Coalesce(xs) => xs.iter().try_for_each(v),
         Expr::Call { args, .. } => args.iter().try_for_each(v),
+        Expr::InSubquery { expr, .. } => v(expr),
     }
 }
 
