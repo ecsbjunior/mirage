@@ -569,9 +569,45 @@ fn derivada_do_from(f: &TableFactor) -> Result<(Consulta, String)> {
     Ok((consulta_de_query((**subquery).clone())?, nome))
 }
 
+/// `SELECT set_config(nome, valor, local)` sem FROM: altera um GUC da sessão e devolve o valor.
+/// Sai como comando próprio, porque a avaliação de expressão não tem acesso à sessão.
+fn set_config_de(q: &ast::Query) -> Result<Option<Statement>> {
+    let ast::SetExpr::Select(sel) = q.body.as_ref() else {
+        return Ok(None);
+    };
+    let [ast::SelectItem::UnnamedExpr(ast::Expr::Function(f))] = sel.projection.as_slice() else {
+        return Ok(None);
+    };
+    if !sel.from.is_empty() || sel.selection.is_some() {
+        return Ok(None);
+    }
+    if single_name(&f.name).ok().as_deref() != Some("set_config") {
+        return Ok(None);
+    }
+    let ast::FunctionArguments::List(lista) = &f.args else {
+        return Ok(None);
+    };
+    let [nome, valor, local] = lista.args.as_slice() else {
+        return unsupported("set_config com número de argumentos diferente de 3");
+    };
+    let mut lidos = Vec::with_capacity(3);
+    for arg in [nome, valor, local] {
+        let ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(e)) = arg else {
+            return unsupported("set_config com argumento nomeado");
+        };
+        lidos.push(expr(e)?);
+    }
+    let [name, value, local] = <[Expr; 3]>::try_from(lidos)
+        .map_err(|_| Error::new(sqlstate::UNDEFINED_FUNCTION, "set_config: aridade inválida"))?;
+    Ok(Some(Statement::SetConfig { name, value, local }))
+}
+
 fn translate_query(mut q: ast::Query) -> Result<Statement> {
     if q.with.is_some() || q.fetch.is_some() || q.for_clause.is_some() {
         return unsupported("WITH, FETCH ou FOR XML/JSON em SELECT");
+    }
+    if let Some(st) = set_config_de(&q)? {
+        return Ok(st);
     }
     // `FOR UPDATE` e `FOR SHARE` simples são aceitos sem travas. O mirage não bloqueia linha:
     // o COMMIT recusa a transação que comitaria por cima de outra alteração (40001). Ver

@@ -1,0 +1,52 @@
+# Fuso da sessão: SET TimeZone e set_config('TimeZone', ..., false) valem para date_part e
+# date_trunc sobre timestamptz, que calculam no horário local. Nome inválido dá 22023.
+# Conferido contra o PostgreSQL 17. Os valores de timestamptz são lidos por date_part, porque o
+# texto de timestamptz ainda sai em UTC (limite documentado).
+# transacao-propria
+
+statement ok
+SET TimeZone = 'America/Sao_Paulo';
+
+query R
+SELECT date_part('hour', '2026-12-15 20:00:00+00'::timestamptz)
+----
+17
+
+# 02:00 UTC cai no dia 14 em São Paulo (UTC-3).
+query R
+SELECT date_part('day', '2026-12-15 02:00:00+00'::timestamptz)
+----
+14
+
+# date_trunc('day') é o início do dia local: 00:00 de São Paulo.
+query R
+SELECT date_part('hour', date_trunc('day', '2026-12-15 02:00:00+00'::timestamptz))
+----
+0
+
+# timestamp sem fuso não é convertido.
+query R
+SELECT date_part('hour', '2026-12-15 20:00:00'::timestamp)
+----
+20
+
+query T
+SELECT set_config('TimeZone', 'america/sao_paulo', false)
+----
+America/Sao_Paulo
+
+query T
+SHOW TimeZone
+----
+America/Sao_Paulo
+
+statement error 22023
+SET TimeZone = 'Foo/Bar';
+
+statement ok
+SET TimeZone = 'UTC';
+
+query R
+SELECT date_part('hour', '2026-12-15 20:00:00+00'::timestamptz)
+----
+20

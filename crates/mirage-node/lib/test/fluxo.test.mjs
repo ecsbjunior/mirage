@@ -60,3 +60,14 @@ test('update e delete: rowCount vem das linhas afetadas, em memória', () => {
   assert.equal(db.query('update ud set nome = $1 where id = $2', ['q', 99]).rowCount, 0);
   assert.equal(db.query('delete from ud').rowCount, 2);
 });
+
+test('set_config com parâmetro define o fuso da sessão, como o pool do Nimbus', () => {
+  const db = new Mirage();
+  const r = db.query("SELECT set_config('TimeZone', $1, false)", ['America/Sao_Paulo']);
+  assert.deepEqual(r.rows, [{ set_config: 'America/Sao_Paulo' }]);
+  db.query("CREATE TABLE tz (ts timestamptz)");
+  db.query("INSERT INTO tz VALUES ('2026-12-15 02:00:00+00')");
+  const h = db.query("SELECT DATE_PART('day', ts) AS d FROM tz");
+  assert.deepEqual(h.rows, [{ d: 14 }]);
+  assert.throws(() => db.query("SELECT set_config('TimeZone', $1, false)", ['Foo/Bar']), /22023|invalid value/);
+});

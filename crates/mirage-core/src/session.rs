@@ -116,6 +116,14 @@ impl Session {
             .ok_or_else(|| unknown_guc(name))
     }
 
+    /// Fuso da sessão (`TimeZone`). Sempre um nome válido, porque `set_guc` confere.
+    pub fn fuso(&self) -> chrono_tz::Tz {
+        self.gucs
+            .get("TimeZone")
+            .and_then(|v| crate::datetime::fuso_por_nome(v))
+            .unwrap_or(chrono_tz::UTC)
+    }
+
     /// Define um GUC. `client_encoding` só aceita UTF8.
     pub fn set_guc(&mut self, name: &str, value: &str) -> Result<()> {
         if name == "search_path" {
@@ -141,7 +149,21 @@ impl Session {
                 format!("client_encoding {value} is not supported; only UTF8"),
             ));
         }
-        self.gucs.insert(key, value.to_owned());
+        // TimeZone: o nome tem de existir, e é guardado na forma canônica do banco de fusos.
+        let value = if key == "TimeZone" {
+            crate::datetime::fuso_por_nome(value)
+                .ok_or_else(|| {
+                    Error::new(
+                        sqlstate::INVALID_PARAMETER_VALUE,
+                        format!("invalid value for parameter \"TimeZone\": \"{value}\""),
+                    )
+                })?
+                .name()
+                .to_owned()
+        } else {
+            value.to_owned()
+        };
+        self.gucs.insert(key, value);
         Ok(())
     }
 }

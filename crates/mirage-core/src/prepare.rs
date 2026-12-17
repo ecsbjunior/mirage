@@ -126,6 +126,11 @@ pub fn prepare(
                 inf.walk(f, Some(table), Some(DataType::Bool));
             }
         }
+        Statement::SetConfig { name, value, local } => {
+            inf.walk(name, None, Some(DataType::Text));
+            inf.walk(value, None, Some(DataType::Text));
+            inf.walk(local, None, Some(DataType::Bool));
+        }
         _ => {}
     }
     if let (Some(items), Some(nome)) = (retorno, interno.write_table()) {

@@ -12,7 +12,8 @@ use crate::index::{IndexKey, Probe};
 use crate::join;
 use crate::plan::{
     Acao, AggFunc, ArithOp, CmpOp, ColumnMeta, ConflictAction, Distinct, Expr, Join, JoinKind,
-    OnConflict, OrderBy, QueryResult, Select, SelectItem, Statement, for_each_expr_mut, visit_mut,
+    OnConflict, OrderBy, QueryResult, Select, SelectItem, Statement, for_each_expr_mut,
+    for_each_root_mut, visit_mut,
 };
 use crate::session::{SERVER_VERSION, Session, Transaction};
 use crate::types::{DataType, Value};
@@ -128,6 +129,31 @@ pub(crate) fn executar(
         Statement::SetGuc { name, value } => {
             session.set_guc(&name, &value)?;
             Ok(command("SET"))
+        }
+        Statement::SetConfig { name, value, local } => {
+            let nome = match eval(&name, &[], &[])? {
+                Value::Text(s) => s,
+                _ => {
+                    return Err(Error::new(
+                        sqlstate::INVALID_PARAMETER_VALUE,
+                        "set_config: o nome do parâmetro não pode ser nulo",
+                    ));
+                }
+            };
+            let valor = eval(&value, &[], &[])?.to_text().unwrap_or_default();
+            // `local` vem como booleano; NULL conta como falso. Ainda não é desfeito no fim da transação.
+            let _local = matches!(eval(&local, &[], &[])?, Value::Bool(true));
+            session.set_guc(&nome, &valor)?;
+            // Devolve o valor como ficou guardado (o fuso vira o nome canônico).
+            let novo = session.guc(&nome)?;
+            Ok(QueryResult {
+                columns: vec![ColumnMeta {
+                    name: "set_config".to_owned(),
+                    ty: DataType::Text,
+                }],
+                rows: vec![vec![Value::Text(novo)]],
+                command_tag: "SELECT 1".to_owned(),
+            })
         }
         Statement::Show(name) => {
             let value = session.guc(&name)?;
@@ -359,6 +385,10 @@ pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Ve
         }
         Statement::Show(name) => Ok(vec![ColumnMeta {
             name: name.clone(),
+            ty: DataType::Text,
+        }]),
+        Statement::SetConfig { .. } => Ok(vec![ColumnMeta {
+            name: "set_config".to_owned(),
             ty: DataType::Text,
         }]),
         Statement::Update {
@@ -1476,6 +1506,7 @@ fn concluir(
 fn preparar(stmt: Statement, db: &Database, session: &Session) -> Result<Statement> {
     let stmt = join::resolver_stmt(stmt, db, session)?;
     let mut stmt = resolve_functions(stmt, db, session)?;
+    aplicar_fuso(&mut stmt, session.fuso());
     let mut erro = None;
     for_each_expr_mut(&mut stmt, &mut |top| {
         visit_mut(top, &mut |e| {
@@ -1490,6 +1521,44 @@ fn preparar(stmt: Statement, db: &Database, session: &Session) -> Result<Stateme
         Some(err) => Err(err),
         None => Ok(stmt),
     }
+}
+
+/// Acrescenta o fuso da sessão como terceiro argumento de `date_part` e `date_trunc`. A
+/// avaliação não vê a sessão, então o fuso vai no próprio plano.
+fn aplicar_fuso(stmt: &mut Statement, fuso: chrono_tz::Tz) {
+    match stmt {
+        Statement::Select(s) => fuso_em_select(s, fuso),
+        Statement::Returning {
+            stmt: interno,
+            items,
+        } => {
+            aplicar_fuso(interno, fuso);
+            for item in items {
+                if let SelectItem::Expr { expr, .. } = item {
+                    fuso_em_expr(expr, fuso);
+                }
+            }
+        }
+        outro => for_each_expr_mut(outro, &mut |e| fuso_em_expr(e, fuso)),
+    }
+}
+
+fn fuso_em_select(s: &mut Select, fuso: chrono_tz::Tz) {
+    for_each_root_mut(s, &mut |e| fuso_em_expr(e, fuso));
+}
+
+fn fuso_em_expr(e: &mut Expr, fuso: chrono_tz::Tz) {
+    visit_mut(e, &mut |n| match n {
+        Expr::Call { name, args }
+            if matches!(&**name, "date_part" | "date_trunc") && args.len() == 2 =>
+        {
+            let mut novos: Vec<Expr> = args.to_vec();
+            novos.push(Expr::Literal(Value::Text(fuso.name().to_owned())));
+            *args = novos.into_boxed_slice();
+        }
+        Expr::InSubquery { select, .. } => fuso_em_select(select, fuso),
+        _ => {}
+    });
 }
 
 /// `expr [NOT] IN (SELECT ...)` vira `InList`, com os valores da subconsulta, que roda uma vez
@@ -1948,9 +2017,10 @@ fn check_call(name: &str, args: &[Expr], table: Option<&Table>) -> Result<Option
     let data = |t: &Option<DataType>| {
         matches!(t, None | Some(DataType::Timestamp | DataType::TimestampTz))
     };
+    // O terceiro argumento, o fuso, é acrescentado depois (ver `aplicar_fuso`).
     match (name, tipos.as_slice()) {
-        ("date_part", [f, d]) if texto(f) && data(d) => Ok(Some(DataType::Float8)),
-        ("date_trunc", [f, d]) if texto(f) && data(d) => Ok(*d),
+        ("date_part", [f, d] | [f, d, _]) if texto(f) && data(d) => Ok(Some(DataType::Float8)),
+        ("date_trunc", [f, d] | [f, d, _]) if texto(f) && data(d) => Ok(*d),
         _ => {
             let lista: Vec<&str> = tipos.iter().map(|t| type_label(*t)).collect();
             Err(Error::new(
@@ -1969,8 +2039,11 @@ fn chamada_de_data(name: &str, vals: &[Value]) -> Result<Value> {
             format!("function {name} does not exist"),
         )
     };
-    let [campo, origem] = vals else {
-        return Err(indefinida());
+    // Terceiro argumento, quando presente, é o fuso da sessão (ver `aplicar_fuso`).
+    let (campo, origem, fuso_arg) = match vals {
+        [c, o] => (c, o, None),
+        [c, o, f] => (c, o, Some(f)),
+        _ => return Err(indefinida()),
     };
     if campo.is_null() || origem.is_null() {
         return Ok(Value::Null);
@@ -1979,10 +2052,20 @@ fn chamada_de_data(name: &str, vals: &[Value]) -> Result<Value> {
         return Err(indefinida());
     };
     let unidade = unidade.to_ascii_lowercase();
-    let (us, tipo, com_fuso) = match origem {
+    let fuso = match fuso_arg {
+        Some(Value::Text(nome)) => crate::datetime::fuso_por_nome(nome).unwrap_or(chrono_tz::UTC),
+        _ => chrono_tz::UTC,
+    };
+    let (us_utc, tipo, com_fuso) = match origem {
         Value::Timestamp(us) => (*us, "timestamp without time zone", false),
         Value::TimestampTz(us) => (*us, "timestamp with time zone", true),
         _ => return Err(indefinida()),
+    };
+    // Campos e truncamento são calculados no horário local do fuso, como no PostgreSQL.
+    let us = if com_fuso {
+        us_utc + crate::datetime::deslocamento_us(fuso, us_utc)
+    } else {
+        us_utc
     };
     let nao_reconhecida = || {
         Error::new(
@@ -1997,7 +2080,7 @@ fn chamada_de_data(name: &str, vals: &[Value]) -> Result<Value> {
         "date_trunc" => crate::datetime::truncar(&unidade, us)
             .map(|v| {
                 if com_fuso {
-                    Value::TimestampTz(v)
+                    Value::TimestampTz(crate::datetime::de_local(v, fuso))
                 } else {
                     Value::Timestamp(v)
                 }

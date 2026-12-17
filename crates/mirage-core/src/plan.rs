@@ -264,6 +264,13 @@ pub enum Statement {
         name: String,
         value: String,
     },
+    /// `SELECT set_config(nome, valor, local)`. Os argumentos são expressões, para aceitar `$n`.
+    /// `local` ainda não é desfeito no fim da transação.
+    SetConfig {
+        name: Expr,
+        value: Expr,
+        local: Expr,
+    },
     /// `SHOW <guc>`: uma linha com o valor do parâmetro na sessão.
     Show(String),
     CreateTable {
@@ -419,6 +426,11 @@ pub(crate) fn for_each_root_mut(s: &mut Select, f: &mut dyn FnMut(&mut Expr)) {
 pub(crate) fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
     match stmt {
         Statement::Select(s) => for_each_root_mut(s, f),
+        Statement::SetConfig { name, value, local } => {
+            f(name);
+            f(value);
+            f(local);
+        }
         Statement::Insert {
             rows, on_conflict, ..
         } => {

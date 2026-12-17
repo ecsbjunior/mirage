@@ -1,11 +1,41 @@
 //! Data e hora para `timestamp` e `timestamptz`. O valor é `i64` em microssegundos desde
-//! 1970-01-01 00:00:00 UTC. Não há fuso além de UTC: a sessão é sempre UTC.
+//! 1970-01-01 00:00:00 UTC. O fuso da sessão (`TimeZone`, padrão UTC) só altera o cálculo de
+//! `date_part` e `date_trunc` sobre `timestamptz`; o texto de `timestamptz` ainda sai em UTC.
 
 /// Instante atual, em microssegundos desde 1970-01-01 UTC.
 pub fn agora() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
+}
+
+/// Fuso IANA pelo nome (`America/Sao_Paulo`, sem diferenciar maiúsculas, como no PostgreSQL).
+/// `None` se não existe.
+pub fn fuso_por_nome(nome: &str) -> Option<chrono_tz::Tz> {
+    let nome = nome.trim();
+    chrono_tz::TZ_VARIANTS
+        .iter()
+        .copied()
+        .find(|tz| tz.name().eq_ignore_ascii_case(nome))
+}
+
+/// Deslocamento do fuso no instante `us` (UTC), em microssegundos. Positivo a leste de UTC.
+pub fn deslocamento_us(fuso: chrono_tz::Tz, us: i64) -> i64 {
+    use chrono::{Offset, TimeZone};
+    chrono::DateTime::from_timestamp_micros(us).map_or(0, |dt| {
+        let local = fuso.from_utc_datetime(&dt.naive_utc());
+        i64::from(local.offset().fix().local_minus_utc()) * 1_000_000
+    })
+}
+
+/// Instante UTC, em microssegundos, de um horário local no fuso. Em horário repetido, vale o
+/// primeiro; num horário que não existe (início de horário de verão), usa o deslocamento de UTC.
+pub fn de_local(us_local: i64, fuso: chrono_tz::Tz) -> i64 {
+    use chrono::TimeZone;
+    let naive = chrono::DateTime::from_timestamp_micros(us_local).map(|d| d.naive_utc());
+    naive
+        .and_then(|n| fuso.from_local_datetime(&n).earliest())
+        .map_or(us_local, |dt| dt.timestamp_micros())
 }
 
 /// Microssegundos por dia.
