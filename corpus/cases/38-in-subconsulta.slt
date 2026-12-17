@@ -73,3 +73,20 @@ SELECT count(*) FROM isb2
 
 statement error 42883
 SELECT id FROM isb1 WHERE id IN (SELECT cat FROM isb1)
+
+query I
+SELECT id FROM isb1 WHERE cat NOT IN (SELECT cat FROM isb1 WHERE id > 100) ORDER BY id
+----
+1
+2
+3
+
+query I
+SELECT id FROM isb1 WHERE cat IN (SELECT cat FROM isb1 WHERE id > 100)
+----
+
+# O Postgres aceita a referência a isb1 dentro da subconsulta (correlação). O mirage ainda não
+# executa subconsultas correlacionadas, então recusa com 42P01 explícito, e não lê a coluna errada.
+# skip: postgres
+statement error 42P01
+SELECT id FROM isb1 WHERE id IN (SELECT ref FROM isb2 WHERE isb2.ref = isb1.id)

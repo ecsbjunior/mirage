@@ -276,6 +276,13 @@ impl Inference {
                 self.walk(expr, table, None);
                 self.subs.push((**select).clone());
             }
+            Expr::InList { expr, list, .. } => {
+                let tipo = static_type(expr, table);
+                self.walk(expr, table, None);
+                for item in list.iter() {
+                    self.walk(item, table, tipo);
+                }
+            }
             Expr::Coalesce(args) => {
                 for a in args {
                     self.walk(a, table, None);
@@ -347,6 +354,12 @@ fn substitute(e: &mut Expr, values: &[Value]) {
         Expr::InSubquery { expr, select, .. } => {
             substitute(expr, values);
             for_each_root_mut(select, &mut |r| substitute(r, values));
+        }
+        Expr::InList { expr, list, .. } => {
+            substitute(expr, values);
+            for a in list.iter_mut() {
+                substitute(a, values);
+            }
         }
         Expr::Call { args, .. } => {
             for a in args.iter_mut() {

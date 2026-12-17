@@ -1275,8 +1275,8 @@ fn preparar(stmt: Statement, db: &Database, session: &Session) -> Result<Stateme
     }
 }
 
-/// `expr [NOT] IN (SELECT ...)` vira `expr = v1 OR expr = v2 ...`, com os valores da
-/// subconsulta, que roda uma vez (não é correlacionada). Lista vazia dá falso; `NOT` a inverte.
+/// `expr [NOT] IN (SELECT ...)` vira `InList`, com os valores da subconsulta, que roda uma vez
+/// (não é correlacionada).
 fn materializar_in(e: &mut Expr, db: &Database, session: &Session) -> Result<()> {
     let Expr::InSubquery {
         expr,
@@ -1299,23 +1299,15 @@ fn materializar_in(e: &mut Expr, db: &Database, session: &Session) -> Result<()>
             "subquery has too many columns",
         ));
     }
-    let mut cadeia: Option<Expr> = None;
-    for linha in resultado.rows {
-        let igual = Expr::Compare {
-            op: CmpOp::Eq,
-            left: expr.clone(),
-            right: Box::new(Expr::Literal(linha[0].clone())),
-        };
-        cadeia = Some(match cadeia {
-            None => igual,
-            Some(antes) => Expr::Or(Box::new(antes), Box::new(igual)),
-        });
-    }
-    let troca = cadeia.unwrap_or(Expr::Literal(Value::Bool(false)));
-    *e = if *negated {
-        Expr::Not(Box::new(troca))
-    } else {
-        troca
+    let lista: Box<[Expr]> = resultado
+        .rows
+        .into_iter()
+        .map(|linha| Expr::Literal(linha.into_iter().next().unwrap_or(Value::Null)))
+        .collect();
+    *e = Expr::InList {
+        expr: expr.clone(),
+        list: lista,
+        negated: *negated,
     };
     Ok(())
 }
@@ -1511,6 +1503,21 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
         Expr::Call { name, args } => check_call(name, args, table)?,
         Expr::InSubquery { expr, .. } => {
             check_expr(expr, table)?;
+            Some(DataType::Bool)
+        }
+        Expr::InList { expr, list, .. } => {
+            let l = check_expr(expr, table)?;
+            for item in list.iter() {
+                let r = check_expr(item, table)?;
+                if let (Some(l), Some(r)) = (l, r)
+                    && !comparable(l, r)
+                {
+                    return Err(Error::new(
+                        sqlstate::UNDEFINED_FUNCTION,
+                        format!("operator does not exist: {} = {}", l.name(), r.name()),
+                    ));
+                }
+            }
             Some(DataType::Bool)
         }
         Expr::Coalesce(args) => {
@@ -1770,6 +1777,9 @@ pub(crate) fn any_node(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
         Expr::Coalesce(xs) => xs.iter().any(|x| any_node(x, pred)),
         Expr::Call { args, .. } => args.iter().any(|x| any_node(x, pred)),
         Expr::InSubquery { expr, .. } => any_node(expr, pred),
+        Expr::InList { expr, list, .. } => {
+            any_node(expr, pred) || list.iter().any(|x| any_node(x, pred))
+        }
         Expr::Arith { left, right, .. } => any_node(left, pred) || any_node(right, pred),
         Expr::Column(_)
         | Expr::Literal(_)
@@ -2162,12 +2172,18 @@ fn coerce_text_literals(stmt: &mut Statement, db: &Database, session: &Session) 
     };
     let mut failure = None;
     for_each_expr_mut(stmt, &mut |top| {
-        visit_mut(top, &mut |node| {
-            let Expr::Compare { left, right, .. } = node else {
-                return;
-            };
-            ajustar_literal(left, right, table, &mut failure);
-            ajustar_literal(right, left, table, &mut failure);
+        visit_mut(top, &mut |node| match node {
+            Expr::Compare { left, right, .. } => {
+                ajustar_literal(left, right, table, &mut failure);
+                ajustar_literal(right, left, table, &mut failure);
+            }
+            Expr::InList { expr, list, .. } => {
+                for item in list.iter_mut() {
+                    ajustar_literal(item, expr, table, &mut failure);
+                    ajustar_literal(expr, item, table, &mut failure);
+                }
+            }
+            _ => {}
         });
     });
     failure.map_or(Ok(()), Err)
@@ -2261,11 +2277,19 @@ fn projection_of(
 fn column<'a>(name: &str, table: Option<&'a Table>) -> Result<&'a Column> {
     table
         .and_then(|t| t.column_index(name).map(|i| &t.columns[i]))
-        .ok_or_else(|| {
-            Error::new(
+        .ok_or_else(|| match name.split_once('.') {
+            // `tabela.coluna` que não casa com nenhuma tabela do FROM. Numa subconsulta, é uma
+            // referência à consulta de fora (correlacionada), que o mirage ainda não suporta.
+            Some((tabela, _)) => Error::new(
+                sqlstate::UNDEFINED_TABLE,
+                format!(
+                    "missing FROM-clause entry for table \"{tabela}\" (subconsulta correlacionada não suportada)"
+                ),
+            ),
+            None => Error::new(
                 sqlstate::UNDEFINED_COLUMN,
                 format!("column \"{name}\" does not exist"),
-            )
+            ),
         })
 }
 
@@ -2331,6 +2355,36 @@ pub(crate) fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value>
                 sqlstate::FEATURE_NOT_SUPPORTED,
                 "feature not supported: IN (SELECT ...) fora da execução da consulta",
             ));
+        }
+        Expr::InList {
+            expr,
+            list,
+            negated,
+        } => {
+            let v = eval(expr, row, cols)?;
+            if list.is_empty() {
+                // `x IN ()` é falso, e `NOT IN ()` é verdadeiro, mesmo com x NULL.
+                Value::Bool(*negated)
+            } else if v.is_null() {
+                Value::Null
+            } else {
+                let mut sem_nulo = false;
+                let mut achou = false;
+                for item in list.iter() {
+                    let x = eval(item, row, cols)?;
+                    if x.is_null() {
+                        sem_nulo = true;
+                    } else if v.sql_cmp(&x)? == Some(Ordering::Equal) {
+                        achou = true;
+                        break;
+                    }
+                }
+                match (achou, sem_nulo) {
+                    (true, _) => Value::Bool(!*negated),
+                    (false, true) => Value::Null,
+                    (false, false) => Value::Bool(*negated),
+                }
+            }
         }
         Expr::Call { name, args } => {
             let vals = args

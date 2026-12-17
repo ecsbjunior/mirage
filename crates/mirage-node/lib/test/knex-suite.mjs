@@ -496,5 +496,16 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         .orderBy('id');
       assert.deepEqual(fora.map((r) => r.id), [2]);
     });
+
+    test('whereIn com lista grande não estoura a pilha', async () => {
+      await knex.schema.createTable('kbig', (t) => {
+        t.integer('id').primary();
+      });
+      const linhas = Array.from({ length: 3000 }, (_, i) => ({ id: i + 1 }));
+      await knex.batchInsert('kbig', linhas, 500);
+      const ids = linhas.slice(0, 2500).map((r) => r.id);
+      const [{ n }] = await knex('kbig').whereIn('id', ids).count('* as n');
+      assert.equal(Number(n), 2500);
+    });
   });
 }

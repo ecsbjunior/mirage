@@ -428,7 +428,11 @@ fn translate_query(mut q: ast::Query) -> Result<Statement> {
     let SetExpr::Select(mut s) = *q.body else {
         return unsupported("SELECT com UNION, VALUES ou subconsulta");
     };
+    // O normalizador de qualificadores não pode entrar nas subconsultas de IN: elas têm escopo
+    // próprio, e uma referência `tabela.coluna` a uma tabela de fora não pode virar coluna local.
+    let guardadas = esconder_subconsultas(&mut s, &mut q.order_by);
     normalizar_alias(&mut s, &mut q.order_by)?;
+    restaurar_subconsultas(&mut s, &mut q.order_by, guardadas);
     let select = translate_select(*s)?;
 
     let order_by = match q.order_by {
@@ -586,6 +590,78 @@ fn join_do_ast(j: &ast::Join) -> Result<Join> {
 /// Alias de tabela num `FROM` simples (`FROM t AS x`). Sem JOIN, o único qualificador válido é
 /// o alias ou o nome da tabela: o alias sai do `FROM` e `x.coluna` vira `coluna`. Outro
 /// qualificador continua sem tradução.
+/// Troca o corpo das subconsultas de `IN` por `SELECT 1`, e devolve os originais na ordem em que
+/// o visitor passa por elas. `restaurar_subconsultas` põe de volta, na mesma ordem.
+fn esconder_subconsultas(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Vec<ast::Query> {
+    let mut guardadas = Vec::new();
+    let _ = sqlparser::ast::visit_expressions_mut(s, |x: &mut ast::Expr| {
+        if let ast::Expr::In {
+            target: ast::InTarget::Subquery(q),
+            ..
+        } = x
+        {
+            guardadas.push(std::mem::replace(&mut **q, marcador()));
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
+    if let Some(ob) = ordem {
+        let _ = sqlparser::ast::visit_expressions_mut(ob, |x: &mut ast::Expr| {
+            if let ast::Expr::In {
+                target: ast::InTarget::Subquery(q),
+                ..
+            } = x
+            {
+                guardadas.push(std::mem::replace(&mut **q, marcador()));
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+    }
+    guardadas
+}
+
+fn restaurar_subconsultas(
+    s: &mut ast::Select,
+    ordem: &mut Option<ast::OrderBy>,
+    guardadas: Vec<ast::Query>,
+) {
+    let mut restos = guardadas.into_iter();
+    let _ = sqlparser::ast::visit_expressions_mut(s, |x: &mut ast::Expr| {
+        if let ast::Expr::In {
+            target: ast::InTarget::Subquery(q),
+            ..
+        } = x
+            && let Some(original) = restos.next()
+        {
+            **q = original;
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
+    if let Some(ob) = ordem {
+        let _ = sqlparser::ast::visit_expressions_mut(ob, |x: &mut ast::Expr| {
+            if let ast::Expr::In {
+                target: ast::InTarget::Subquery(q),
+                ..
+            } = x
+                && let Some(original) = restos.next()
+            {
+                **q = original;
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+    }
+}
+
+/// Consulta de marcação, usada no lugar de uma subconsulta enquanto ela está guardada.
+fn marcador() -> ast::Query {
+    match Parser::parse_sql(&PostgreSqlDialect {}, "SELECT 1") {
+        Ok(mut stmts) => match stmts.pop() {
+            Some(ast::Statement::Query(q)) => *q,
+            _ => unreachable!("SELECT 1 é uma consulta"),
+        },
+        Err(_) => unreachable!("SELECT 1 é um SQL válido"),
+    }
+}
+
 fn normalizar_alias(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Result<()> {
     if s.from.iter().any(|t| !t.joins.is_empty()) {
         return qualificar_com_join(s, ordem);
@@ -724,6 +800,11 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
                 negated: *negated,
             }
         }
+        E::CompoundIdentifier(partes) if partes.len() == 2 => Expr::Column(format!(
+            "{}.{}",
+            ident_name(&partes[0]),
+            ident_name(&partes[1])
+        )),
         E::Function(f) if is_aggregate_name(f) => aggregate_call(f)?,
         E::Function(f) if is_named(f, "coalesce") => coalesce_call(f)?,
         E::Like {
@@ -772,24 +853,17 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             negated,
             ..
         } => {
-            let target = expr(target)?;
-            let mut acc: Option<Expr> = None;
-            for item in list {
-                let eq = Expr::Compare {
-                    op: CmpOp::Eq,
-                    left: Box::new(target.clone()),
-                    right: Box::new(expr(item)?),
-                };
-                acc = Some(match acc {
-                    None => eq,
-                    Some(prev) => Expr::Or(Box::new(prev), Box::new(eq)),
-                });
+            if list.is_empty() {
+                return Err(unsupported_err("IN sem valores"));
             }
-            let all = acc.ok_or_else(|| unsupported_err("IN sem valores"))?;
-            if *negated {
-                Expr::Not(Box::new(all))
-            } else {
-                all
+            Expr::InList {
+                expr: Box::new(expr(target)?),
+                list: list
+                    .iter()
+                    .map(expr)
+                    .collect::<Result<Vec<_>>>()?
+                    .into_boxed_slice(),
+                negated: *negated,
             }
         }
         // `x BETWEEN a AND b` é `x >= a AND x <= b`, com NOT quando negado. Com três valores,

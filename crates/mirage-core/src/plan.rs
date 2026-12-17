@@ -64,10 +64,17 @@ pub enum Expr {
         args: Box<[Expr]>,
     },
     /// `expr [NOT] IN (SELECT ...)` com subconsulta não correlacionada. Antes de executar, o
-    /// executor troca a subconsulta pelos seus valores, como uma lista de comparações.
+    /// executor troca a subconsulta por `InList`, com os valores que ela devolve.
     InSubquery {
         expr: Box<Expr>,
         select: Box<Select>,
+        negated: bool,
+    },
+    /// `expr [NOT] IN (a, b, ...)`. Avaliado em laço, sem árvore de `OR` (que estoura a pilha
+    /// com listas de milhares de valores).
+    InList {
+        expr: Box<Expr>,
+        list: Box<[Expr]>,
         negated: bool,
     },
 }
@@ -452,6 +459,12 @@ pub(crate) fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         Expr::Not(x) | Expr::IsNull { expr: x, .. } => visit_mut(x, f),
         // Só a expressão à esquerda: a subconsulta tem escopo próprio (outras tabelas).
         Expr::InSubquery { expr, .. } => visit_mut(expr, f),
+        Expr::InList { expr, list, .. } => {
+            visit_mut(expr, f);
+            for a in list.iter_mut() {
+                visit_mut(a, f);
+            }
+        }
         Expr::And(a, b) | Expr::Or(a, b) => {
             visit_mut(a, f);
             visit_mut(b, f);

@@ -169,6 +169,19 @@ fn substituir(e: &Expr, ctx: &Ctx, grupo: &Grupo) -> Result<Expr> {
                 "feature not supported: IN (SELECT ...) em consulta agrupada",
             ));
         }
+        Expr::InList {
+            expr,
+            list,
+            negated,
+        } => Expr::InList {
+            expr: Box::new(r(expr)?),
+            list: list
+                .iter()
+                .map(&r)
+                .collect::<Result<Vec<_>>>()?
+                .into_boxed_slice(),
+            negated: *negated,
+        },
         Expr::Column(c) => return Err(coluna_fora_do_grupo(c)),
         Expr::Literal(_) | Expr::Param(_) | Expr::Default | Expr::Function(_) => e.clone(),
         Expr::Not(x) => Expr::Not(Box::new(r(x)?)),
@@ -249,6 +262,10 @@ fn verificar_agrupamento(e: &Expr, chaves: &[Expr], dep: &[String]) -> Result<()
         Expr::Coalesce(xs) => xs.iter().try_for_each(v),
         Expr::Call { args, .. } => args.iter().try_for_each(v),
         Expr::InSubquery { expr, .. } => v(expr),
+        Expr::InList { expr, list, .. } => {
+            v(expr)?;
+            list.iter().try_for_each(v)
+        }
     }
 }
 
