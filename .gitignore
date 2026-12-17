@@ -1,3 +1,7 @@
 /target
 node_modules/
 *.node
+
+# credenciais locais: nunca versionar
+.npmrc
+.env
