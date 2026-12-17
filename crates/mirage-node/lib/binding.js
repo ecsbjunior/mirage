@@ -99,8 +99,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-android-arm64')
-        const bindingPackageVersion = require('mirage-android-arm64/package.json').version
+        const binding = require('@ecsbjunior/mirage-android-arm64')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-android-arm64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -115,8 +115,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-android-arm-eabi')
-        const bindingPackageVersion = require('mirage-android-arm-eabi/package.json').version
+        const binding = require('@ecsbjunior/mirage-android-arm-eabi')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-android-arm-eabi/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -136,8 +136,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-win32-x64-gnu')
-          const bindingPackageVersion = require('mirage-win32-x64-gnu/package.json').version
+          const binding = require('@ecsbjunior/mirage-win32-x64-gnu')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-win32-x64-gnu/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -152,8 +152,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-win32-x64-msvc')
-          const bindingPackageVersion = require('mirage-win32-x64-msvc/package.json').version
+          const binding = require('@ecsbjunior/mirage-win32-x64-msvc')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-win32-x64-msvc/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -169,8 +169,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-win32-ia32-msvc')
-        const bindingPackageVersion = require('mirage-win32-ia32-msvc/package.json').version
+        const binding = require('@ecsbjunior/mirage-win32-ia32-msvc')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-win32-ia32-msvc/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -185,8 +185,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-win32-arm64-msvc')
-        const bindingPackageVersion = require('mirage-win32-arm64-msvc/package.json').version
+        const binding = require('@ecsbjunior/mirage-win32-arm64-msvc')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-win32-arm64-msvc/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -204,8 +204,8 @@ function requireNative() {
       loadErrors.push(e)
     }
     try {
-      const binding = require('mirage-darwin-universal')
-      const bindingPackageVersion = require('mirage-darwin-universal/package.json').version
+      const binding = require('@ecsbjunior/mirage-darwin-universal')
+      const bindingPackageVersion = require('@ecsbjunior/mirage-darwin-universal/package.json').version
       if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
         throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
       }
@@ -220,8 +220,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-darwin-x64')
-        const bindingPackageVersion = require('mirage-darwin-x64/package.json').version
+        const binding = require('@ecsbjunior/mirage-darwin-x64')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-darwin-x64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -236,8 +236,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-darwin-arm64')
-        const bindingPackageVersion = require('mirage-darwin-arm64/package.json').version
+        const binding = require('@ecsbjunior/mirage-darwin-arm64')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-darwin-arm64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -256,8 +256,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-freebsd-x64')
-        const bindingPackageVersion = require('mirage-freebsd-x64/package.json').version
+        const binding = require('@ecsbjunior/mirage-freebsd-x64')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-freebsd-x64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -272,8 +272,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-freebsd-arm64')
-        const bindingPackageVersion = require('mirage-freebsd-arm64/package.json').version
+        const binding = require('@ecsbjunior/mirage-freebsd-arm64')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-freebsd-arm64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -288,8 +288,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-freebsd-ppc64')
-        const bindingPackageVersion = require('mirage-freebsd-ppc64/package.json').version
+        const binding = require('@ecsbjunior/mirage-freebsd-ppc64')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-freebsd-ppc64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -309,8 +309,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-linux-x64-musl')
-          const bindingPackageVersion = require('mirage-linux-x64-musl/package.json').version
+          const binding = require('@ecsbjunior/mirage-linux-x64-musl')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-linux-x64-musl/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -325,8 +325,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-linux-x64-gnu')
-          const bindingPackageVersion = require('mirage-linux-x64-gnu/package.json').version
+          const binding = require('@ecsbjunior/mirage-linux-x64-gnu')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-linux-x64-gnu/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -343,8 +343,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-linux-arm64-musl')
-          const bindingPackageVersion = require('mirage-linux-arm64-musl/package.json').version
+          const binding = require('@ecsbjunior/mirage-linux-arm64-musl')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-linux-arm64-musl/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -359,8 +359,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-linux-arm64-gnu')
-          const bindingPackageVersion = require('mirage-linux-arm64-gnu/package.json').version
+          const binding = require('@ecsbjunior/mirage-linux-arm64-gnu')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-linux-arm64-gnu/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -377,8 +377,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-linux-arm-musleabihf')
-          const bindingPackageVersion = require('mirage-linux-arm-musleabihf/package.json').version
+          const binding = require('@ecsbjunior/mirage-linux-arm-musleabihf')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-linux-arm-musleabihf/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -393,8 +393,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-linux-arm-gnueabihf')
-          const bindingPackageVersion = require('mirage-linux-arm-gnueabihf/package.json').version
+          const binding = require('@ecsbjunior/mirage-linux-arm-gnueabihf')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-linux-arm-gnueabihf/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -411,8 +411,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-linux-loong64-musl')
-          const bindingPackageVersion = require('mirage-linux-loong64-musl/package.json').version
+          const binding = require('@ecsbjunior/mirage-linux-loong64-musl')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-linux-loong64-musl/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -427,8 +427,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-linux-loong64-gnu')
-          const bindingPackageVersion = require('mirage-linux-loong64-gnu/package.json').version
+          const binding = require('@ecsbjunior/mirage-linux-loong64-gnu')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-linux-loong64-gnu/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -445,8 +445,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-linux-riscv64-musl')
-          const bindingPackageVersion = require('mirage-linux-riscv64-musl/package.json').version
+          const binding = require('@ecsbjunior/mirage-linux-riscv64-musl')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-linux-riscv64-musl/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -461,8 +461,8 @@ function requireNative() {
           loadErrors.push(e)
         }
         try {
-          const binding = require('mirage-linux-riscv64-gnu')
-          const bindingPackageVersion = require('mirage-linux-riscv64-gnu/package.json').version
+          const binding = require('@ecsbjunior/mirage-linux-riscv64-gnu')
+          const bindingPackageVersion = require('@ecsbjunior/mirage-linux-riscv64-gnu/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
@@ -478,8 +478,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-linux-ppc64-gnu')
-        const bindingPackageVersion = require('mirage-linux-ppc64-gnu/package.json').version
+        const binding = require('@ecsbjunior/mirage-linux-ppc64-gnu')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-linux-ppc64-gnu/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -494,8 +494,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-linux-s390x-gnu')
-        const bindingPackageVersion = require('mirage-linux-s390x-gnu/package.json').version
+        const binding = require('@ecsbjunior/mirage-linux-s390x-gnu')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-linux-s390x-gnu/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -514,8 +514,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-openharmony-arm64')
-        const bindingPackageVersion = require('mirage-openharmony-arm64/package.json').version
+        const binding = require('@ecsbjunior/mirage-openharmony-arm64')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-openharmony-arm64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -530,8 +530,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-openharmony-x64')
-        const bindingPackageVersion = require('mirage-openharmony-x64/package.json').version
+        const binding = require('@ecsbjunior/mirage-openharmony-x64')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-openharmony-x64/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -546,8 +546,8 @@ function requireNative() {
         loadErrors.push(e)
       }
       try {
-        const binding = require('mirage-openharmony-arm')
-        const bindingPackageVersion = require('mirage-openharmony-arm/package.json').version
+        const binding = require('@ecsbjunior/mirage-openharmony-arm')
+        const bindingPackageVersion = require('@ecsbjunior/mirage-openharmony-arm/package.json').version
         if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
@@ -685,16 +685,16 @@ if (!nativeBinding || forceWasi) {
     let candidateError = null
     let candidateFailed = false
     try {
-      candidateError = __napiWasiResolveCandidate('mirage-wasm32-wasi', true, undefined)
+      candidateError = __napiWasiResolveCandidate('@ecsbjunior/mirage-wasm32-wasi', true, undefined)
       candidateFailed = candidateError !== null
       if (!candidateFailed) {
         if (process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
-          const bindingPackageVersion = require('mirage-wasm32-wasi/package.json').version
+          const bindingPackageVersion = require('@ecsbjunior/mirage-wasm32-wasi/package.json').version
           if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.1.0') {
             throw new Error(`WASI binding package version mismatch, expected 0.1.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
         }
-        wasiBinding = require('mirage-wasm32-wasi')
+        wasiBinding = require('@ecsbjunior/mirage-wasm32-wasi')
         nativeBinding = wasiBinding
         __napiLoadedBindingTarget = 'wasm32-wasi'
         wasiBindingLoaded = true
