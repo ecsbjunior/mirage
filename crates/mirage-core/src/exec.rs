@@ -2061,8 +2061,9 @@ fn chamada_de_data(name: &str, vals: &[Value]) -> Result<Value> {
         Value::TimestampTz(us) => (*us, "timestamp with time zone", true),
         _ => return Err(indefinida()),
     };
-    // Campos e truncamento são calculados no horário local do fuso, como no PostgreSQL.
-    let us = if com_fuso {
+    // Campos e truncamento são calculados no horário local do fuso, como no PostgreSQL. `epoch`
+    // é o instante em si, sem o fuso.
+    let us = if com_fuso && unidade != "epoch" {
         us_utc + crate::datetime::deslocamento_us(fuso, us_utc)
     } else {
         us_utc

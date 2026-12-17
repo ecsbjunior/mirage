@@ -29,13 +29,19 @@ pub fn deslocamento_us(fuso: chrono_tz::Tz, us: i64) -> i64 {
 }
 
 /// Instante UTC, em microssegundos, de um horário local no fuso. Em horário repetido, vale o
-/// primeiro; num horário que não existe (início de horário de verão), usa o deslocamento de UTC.
+/// primeiro. Num horário que não existe (salto do início do horário de verão), vale o
+/// deslocamento de antes do salto, como no PostgreSQL.
 pub fn de_local(us_local: i64, fuso: chrono_tz::Tz) -> i64 {
-    use chrono::TimeZone;
-    let naive = chrono::DateTime::from_timestamp_micros(us_local).map(|d| d.naive_utc());
-    naive
-        .and_then(|n| fuso.from_local_datetime(&n).earliest())
-        .map_or(us_local, |dt| dt.timestamp_micros())
+    use chrono::{LocalResult, TimeZone};
+    let Some(naive) = chrono::DateTime::from_timestamp_micros(us_local).map(|d| d.naive_utc())
+    else {
+        return us_local;
+    };
+    match fuso.from_local_datetime(&naive) {
+        LocalResult::Single(dt) | LocalResult::Ambiguous(dt, _) => dt.timestamp_micros(),
+        // Um dia antes do horário inexistente o fuso ainda está no deslocamento de antes do salto.
+        LocalResult::None => us_local - deslocamento_us(fuso, us_local - DIA_US),
+    }
 }
 
 /// Microssegundos por dia.

@@ -143,6 +143,15 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 .collect::<Result<Vec<_>>>()?;
             Ok(Statement::SetSearchPath(path))
         }
+        // `SET TIME ZONE 'x'` é o mesmo que `SET TimeZone = 'x'`.
+        S::Set(ast::Set::SetTimeZone {
+            local: false,
+            value,
+        }) => Ok(Statement::SetGuc {
+            name: "TimeZone".to_owned(),
+            value: set_value(&value)?,
+        }),
+        S::Set(ast::Set::SetTimeZone { local: true, .. }) => unsupported("SET LOCAL TIME ZONE"),
         S::Set(ast::Set::SingleAssignment {
             scope: None,
             hivevar: false,

@@ -104,7 +104,7 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | Casts `::tipo` e `CAST(... AS tipo)` | `0A000` para tipos fora de `uuid`, inteiros, `text`, `boolean`, `float8`, `jsonb`, `timestamp` e `timestamptz` | Com parâmetros: `$1::uuid` declara o tipo |
 | `float()` / tipo `real` | `0A000` | Use `double` |
 | Parâmetros `Buffer` ou arrays | `0A000` (só `createKnex`) | O `pg` converte arrays em texto antes de enviar, então pelo protocolo não dão erro |
-| `timestamp(p)`, `interval`, `date`, `time` | `0A000` | Só `timestamp`, `timestamptz` e `uuid`, sem precisão informada. Texto de `timestamptz` sai em UTC |
+| `timestamp(p)`, `interval`, `date`, `time` | `0A000` | Só `timestamp`, `timestamptz` e `uuid`, sem precisão informada. Texto de `timestamptz` sai em UTC, e entrada sem offset também é lida em UTC |
 | `gen_random_uuid()`, operadores de `jsonb` (`->`, `@>`) e o tipo `json` | `0A000` | Ainda não suportados. `jsonb` como coluna já é aceito |
 | `CREATE INDEX` com método, `INCLUDE` ou opções avançadas | `0A000` | Aceito: `WHERE` (índice parcial, `UNIQUE` vale só dentro do predicado), colunas simples em `btree` |
 | `ON CONFLICT ON CONSTRAINT`, `WHERE` no alvo ou no `DO UPDATE` | `0A000` | `ON CONFLICT (colunas)` com `DO NOTHING` ou `DO UPDATE SET` funciona, e o alvo precisa casar com uma chave única |

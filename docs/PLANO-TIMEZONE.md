@@ -36,10 +36,27 @@ Aprovada pelo usuário em 2026-12-17.
 - `crates/mirage-node/lib/test/fluxo.test.mjs`: `set_config` com `$1` e efeito em `date_part`.
 - Suíte do Nimbus: `sales` 69 de 69. Suíte completa: 1701 de 1702.
 
+## Revisão (advisor, 2026-12-17)
+
+Conferido contra o PG17:
+
+- `epoch` de `timestamptz` não depende do fuso (corrigido: usa o instante UTC).
+- Dia com início de horário de verão inexistente (2018-11-04 em São Paulo): o início do dia
+  local é 03:00 UTC, como no PG (corrigido: usa o deslocamento de antes do salto).
+- Subconsulta no FROM com `date_part` respeita o fuso.
+- `SET TIME ZONE 'x'` vira `SET TimeZone` (antes dava `0A000`).
+
+Corpus `46-timezone.slt` cobre esses casos; o runner de fidelidade confere cada um no PG17.
+
 ## Limites conhecidos
 
 - O texto de `timestamptz` (SELECT direto, binding) ainda sai em UTC. Só o cálculo de
   `date_part`/`date_trunc` respeita o fuso. Mudar isso exige passar o fuso pela camada de texto.
+- Entrada de `timestamptz` sem offset (`'2026-12-15 20:00:00'::timestamptz`) é lida em UTC. O PG
+  lê no fuso da sessão (com São Paulo: 20 no PG, 17 no mirage). Corrigir exige levar o fuso até
+  `coerce_to`/`cast_to`, que roda na tradução e no INSERT, sem sessão. Não está no corpus, porque
+  o corpus precisa bater com o PG.
+- Horário repetido (fim do horário de verão): vale o primeiro instante. Não conferido no PG.
 - `set_config(..., true)` (local) é aceito, mas não é desfeito no fim da transação: vale para a
   sessão inteira.
 - Os nomes de fuso são os do banco IANA embutido na `chrono-tz` 0.10 (não as versões de tzdata do

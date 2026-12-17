@@ -43,6 +43,33 @@ America/Sao_Paulo
 statement error 22023
 SET TimeZone = 'Foo/Bar';
 
+# epoch é o instante, sem o fuso.
+query R
+SELECT date_part('epoch', '2026-12-15 20:00:00+00'::timestamptz)
+----
+1797364800
+
+# 2018-11-04 começa com o salto do horário de verão (00:00 não existe). O dia local começa
+# às 01:00-02, que é 03:00 UTC.
+query R
+SELECT date_part('hour', date_trunc('day', '2018-11-04 12:00:00+00'::timestamptz))
+----
+1
+
+# Derivada: o fuso vale dentro de subconsulta no FROM.
+query R
+SELECT h FROM (SELECT date_part('hour', '2026-12-15 20:00:00+00'::timestamptz) AS h) d
+----
+17
+
+statement ok
+SET TIME ZONE 'America/Sao_Paulo';
+
+query R
+SELECT date_part('hour', '2026-12-15 20:00:00+00'::timestamptz)
+----
+17
+
 statement ok
 SET TimeZone = 'UTC';
 
