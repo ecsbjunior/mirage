@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 use crate::catalog::{Database, Table};
 use crate::error::{Error, Result, sqlstate};
-use crate::plan::{ConflictAction, Distinct, Expr, SelectItem, Statement, for_each_expr_mut};
+use crate::plan::{
+    AggFunc, ConflictAction, Distinct, Expr, SelectItem, Statement, for_each_expr_mut,
+};
 use crate::session::Session;
 use crate::types::{DataType, Value};
 
@@ -269,6 +271,18 @@ pub(crate) fn static_type(e: &Expr, table: Option<&Table>) -> Option<DataType> {
             let (l, r) = (static_type(left, table)?, static_type(right, table)?);
             Some(crate::exec::arith_type(l, r))
         }
+        // Mesmo tipo de resultado que `check_aggregate` dá: `count` é bigint, `sum` de int4 é
+        // bigint, e `max`/`min` mantêm o tipo do argumento.
+        Expr::Aggregate { func, arg } => match (func, arg) {
+            (AggFunc::Count, _) => Some(DataType::Int8),
+            (AggFunc::Sum, Some(a)) => match static_type(a, table)? {
+                DataType::Int2 | DataType::Int4 => Some(DataType::Int8),
+                DataType::Float8 => Some(DataType::Float8),
+                _ => None,
+            },
+            (AggFunc::Max | AggFunc::Min, Some(a)) => static_type(a, table),
+            _ => None,
+        },
         _ => None,
     }
 }

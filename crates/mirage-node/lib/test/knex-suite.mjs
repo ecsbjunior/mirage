@@ -444,6 +444,13 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       );
       const cats = await knex('kg').distinct('cat').orderBy('cat');
       assert.deepEqual(cats.map((r) => r.cat), ['a', 'b', 'c']);
+      const comParametro = await knex('kg')
+        .select('cat')
+        .sum({ total: 'valor' })
+        .groupBy('cat')
+        .havingRaw('sum(valor) >= ?', [20])
+        .orderBy('cat');
+      assert.deepEqual(comParametro.map((r) => [r.cat, Number(r.total)]), [['a', 30]]);
     });
   });
 }
