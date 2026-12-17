@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, PkIndex};
-use crate::plan::{Acao, AlterOp, ForeignKeySpec, UniqueSpec};
+use crate::plan::{Acao, AlterOp, Expr, ForeignKeySpec, UniqueSpec};
 use crate::types::{DataType, Value};
 
 /// Nome de tabela, opcionalmente qualificado por schema. Já normalizado pelo chamador.
@@ -241,12 +241,23 @@ pub struct Index {
     pub name: String,
     pub cols: Vec<usize>,
     pub unique: bool,
+    /// Predicado do índice parcial e as colunas da tabela na criação (as posições não mudam,
+    /// porque ADD COLUMN só acrescenta no fim e DROP COLUMN não existe).
+    pred: Option<(Expr, Vec<Column>)>,
     keys: HashMap<Vec<IndexKey>, usize>,
 }
 
 impl Index {
     /// Chave da linha nestas colunas. `None` quando alguma coluna é NULL: NULL não repete.
+    /// Também `None` quando a linha não satisfaz o predicado de um índice parcial.
     pub(crate) fn key_of(&self, row: &[Value]) -> Option<Vec<IndexKey>> {
+        if let Some((pred, cols)) = &self.pred {
+            // Predicado inválido não chega aqui: é checado no CREATE INDEX. NULL também fica fora.
+            let v = crate::exec::eval(pred, row, cols).unwrap_or(Value::Null);
+            if !crate::exec::passes(&v) {
+                return None;
+            }
+        }
         self.cols
             .iter()
             .map(|&c| IndexKey::stored(&row[c]))
@@ -283,7 +294,7 @@ impl Table {
         if let Some(idx) = self
             .indexes
             .iter()
-            .find(|i| i.unique && mesmas_colunas(&i.cols, cols))
+            .find(|i| i.unique && i.pred.is_none() && mesmas_colunas(&i.cols, cols))
         {
             let chave: Option<Vec<IndexKey>> = idx
                 .cols
@@ -313,7 +324,7 @@ impl Table {
         let idx = self
             .indexes
             .iter()
-            .find(|i| i.unique && mesmas_colunas(&i.cols, cols))?;
+            .find(|i| i.unique && i.pred.is_none() && mesmas_colunas(&i.cols, cols))?;
         let chave: Option<Vec<IndexKey>> = idx
             .cols
             .iter()
@@ -345,7 +356,7 @@ impl Table {
             || self
                 .indexes
                 .iter()
-                .any(|i| i.unique && mesmas_colunas(&i.cols, cols))
+                .any(|i| i.unique && i.pred.is_none() && mesmas_colunas(&i.cols, cols))
     }
 
     /// Chaves estrangeiras desta tabela (ela é a filha).
@@ -867,6 +878,7 @@ impl Database {
     }
 
     /// `CREATE [UNIQUE] INDEX`. Sem nome, o nome vem do padrão do Postgres (`tabela_colunas_idx`).
+    #[allow(clippy::too_many_arguments)]
     pub fn create_index(
         &mut self,
         table: &TableName,
@@ -875,6 +887,7 @@ impl Database {
         columns: &[String],
         unique: bool,
         if_not_exists: bool,
+        predicate: Option<Expr>,
     ) -> Result<()> {
         let (schema, tname) = self.locate(table, search_path)?;
         let sc = &self.schemas[&schema];
@@ -892,7 +905,7 @@ impl Database {
             Some(n) => n,
             None => nome_livre(&format!("{tname}_{}_idx", columns.join("_")), &ocupados),
         };
-        let idx = construir_indice(tabela, nome, cols, unique)?;
+        let idx = construir_indice(tabela, nome, cols, unique, predicate)?;
         self.schemas
             .get_mut(&schema)
             .and_then(|sc| sc.tables.get_mut(&tname))
@@ -1112,11 +1125,18 @@ fn colunas_do_indice(tabela: &Table, nomes: &[String]) -> Result<Vec<usize>> {
 }
 
 /// Constrói um índice sobre uma tabela já existente. Com `unique`, confere as linhas atuais.
-fn construir_indice(tabela: &Table, nome: String, cols: Vec<usize>, unique: bool) -> Result<Index> {
+fn construir_indice(
+    tabela: &Table,
+    nome: String,
+    cols: Vec<usize>,
+    unique: bool,
+    predicate: Option<Expr>,
+) -> Result<Index> {
     let mut idx = Index {
         name: nome,
         cols,
         unique,
+        pred: predicate.map(|e| (e, tabela.columns.clone())),
         keys: HashMap::new(),
     };
     if unique {
@@ -1151,7 +1171,7 @@ fn adicionar_uniques(
                 ocupados,
             ),
         };
-        let idx = construir_indice(tabela, nome.clone(), cols, true)?;
+        let idx = construir_indice(tabela, nome.clone(), cols, true, None)?;
         tabela.add_index(idx);
         ocupados.insert(nome);
     }

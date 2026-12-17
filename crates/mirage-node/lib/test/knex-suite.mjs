@@ -402,5 +402,21 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       const fora = await knex('bw').whereNotBetween('valor', [4, 10]).orderBy('id');
       assert.deepEqual(fora.map((r) => r.id), [1, 3]);
     });
+
+    test('índice único parcial (WHERE) pelo knex: a unicidade vale só dentro do predicado', async () => {
+      await knex.schema.createTable('ip', (t) => {
+        t.integer('id').primary();
+        t.integer('nfe_id');
+        t.integer('kind');
+      });
+      await knex.raw('create unique index ip_nfe_kind on ip (nfe_id, kind) where kind not in (5, 6, 8)');
+      await knex('ip').insert([
+        { id: 1, nfe_id: 1, kind: 1 },
+        { id: 2, nfe_id: 1, kind: 5 },
+        { id: 3, nfe_id: 1, kind: 5 },
+      ]);
+      await assert.rejects(knex('ip').insert({ id: 4, nfe_id: 1, kind: 1 }), (err) => err.code === '23505');
+      assert.equal(await knex('ip').count('* as n').first().then((r) => Number(r.n)), 3);
+    });
   });
 }

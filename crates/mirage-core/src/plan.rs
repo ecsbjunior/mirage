@@ -225,6 +225,8 @@ pub enum Statement {
         columns: Vec<String>,
         unique: bool,
         if_not_exists: bool,
+        /// `WHERE` do índice parcial: só as linhas que satisfazem entram no índice.
+        predicate: Option<Expr>,
     },
     /// `DROP INDEX [IF EXISTS] a, b`.
     DropIndex {

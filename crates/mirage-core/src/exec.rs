@@ -181,7 +181,18 @@ fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<Quer
             columns,
             unique,
             if_not_exists,
+            predicate,
         } => {
+            if let Some(p) = &predicate {
+                let t = db.table(&table, session.search_path())?;
+                if any_node(p, &|e| matches!(e, Expr::Aggregate { .. })) {
+                    return Err(Error::new(
+                        sqlstate::GROUPING_ERROR,
+                        "aggregate functions are not allowed in index predicate",
+                    ));
+                }
+                expect_boolean(check_expr(p, Some(t))?, "WHERE")?;
+            }
             db.create_index(
                 &table,
                 session.search_path(),
@@ -189,6 +200,7 @@ fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<Quer
                 &columns,
                 unique,
                 if_not_exists,
+                predicate,
             )?;
             Ok(command("CREATE INDEX"))
         }

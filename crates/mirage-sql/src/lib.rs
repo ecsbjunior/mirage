@@ -259,17 +259,18 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 || !include.is_empty()
                 || nulls_distinct.is_some()
                 || !with.is_empty()
-                || predicate.is_some()
                 || !index_options.is_empty()
             {
-                return unsupported("CREATE INDEX com método, WHERE, INCLUDE ou opções avançadas");
+                return unsupported("CREATE INDEX com método, INCLUDE ou opções avançadas");
             }
+            let predicate = predicate.as_ref().map(expr).transpose()?;
             Ok(Statement::CreateIndex {
                 name: name.as_ref().map(single_name).transpose()?,
                 table: table_name(&tabela)?,
                 columns: index_columns(&columns)?,
                 unique,
                 if_not_exists,
+                predicate,
             })
         }
         S::Update(up) => {
