@@ -11,10 +11,11 @@ use crate::error::{Error, Result, sqlstate};
 use crate::exec::{executar, projection};
 use crate::join::resolver_consulta_com;
 use crate::plan::{
-    ColumnMeta, Consulta, Expr, QueryResult, Select, Statement, for_each_expr_mut,
+    ColumnMeta, Consulta, Expr, QueryResult, Select, SelectItem, Statement, for_each_expr_mut,
     for_each_root_mut, visit_mut,
 };
 use crate::session::Session;
+use crate::types::{DataType, Value};
 
 /// Tabela de uma fonte: a derivada (pelo nome reservado) ou uma tabela do banco.
 pub(crate) fn busca<'a>(
@@ -111,16 +112,22 @@ fn estatica_consulta(
             metas
         }
         Consulta::UniaoTodos(ramos) => {
-            let mut primeiro = None;
+            let mut por_ramo = Vec::with_capacity(ramos.len());
             for ramo in ramos {
                 let mut s = ramo.clone();
                 estatica_select(&mut s, tabelas, extras, db, session)?;
-                if primeiro.is_none() {
-                    primeiro = Some(metas_de(&s, tabelas, db, session)?);
-                }
+                por_ramo.push((metas_de(&s, tabelas, db, session)?, desconhecidos(&s)));
                 extras.push(s);
             }
-            primeiro.unwrap_or_default()
+            let tipos = tipo_uniao(&por_ramo)?;
+            por_ramo
+                .first()
+                .map(|(m, _)| m.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .zip(tipos)
+                .map(|(m, ty)| ColumnMeta { name: m.name, ty })
+                .collect()
         }
     };
     let colunas: Vec<Column> = metas
@@ -138,7 +145,7 @@ fn estatica_consulta(
 }
 
 /// Colunas que a consulta devolve, sem executá-la.
-fn metas_de(
+pub(crate) fn metas_de(
     s: &Select,
     tabelas: &BTreeMap<String, Table>,
     db: &Database,
@@ -238,33 +245,29 @@ fn materializar_consulta(
     Ok(db.registrar_derivada(Table::derivada(colunas, linhas)))
 }
 
-/// `UNION ALL`: concatena os ramos. Colunas e tipos vêm do primeiro ramo, e os demais são
-/// convertidos para esses tipos.
+/// `UNION ALL`: concatena os ramos. O tipo de cada coluna sai de todos os ramos (ver
+/// `tipo_uniao`), e as linhas são convertidas para ele.
 fn uniao_todos(
     ramos: &[Select],
     db: &mut Database,
     session: &mut Session,
-) -> Result<(Vec<crate::plan::ColumnMeta>, Vec<Vec<crate::types::Value>>)> {
-    let mut colunas: Option<Vec<crate::plan::ColumnMeta>> = None;
-    let mut linhas = Vec::new();
+) -> Result<(Vec<ColumnMeta>, Vec<Vec<Value>>)> {
+    let mut resultados = Vec::with_capacity(ramos.len());
     for ramo in ramos {
         let r = executar_select(ramo, db, session)?;
-        let tipos = match &colunas {
-            None => {
-                let tipos: Vec<_> = r.columns.iter().map(|c| c.ty).collect();
-                colunas = Some(r.columns);
-                tipos
-            }
-            Some(primeiro) => {
-                if primeiro.len() != r.columns.len() {
-                    return Err(Error::new(
-                        sqlstate::SYNTAX_ERROR,
-                        "each UNION query must have the same number of columns",
-                    ));
-                }
-                primeiro.iter().map(|c| c.ty).collect()
-            }
-        };
+        resultados.push((r, desconhecidos(ramo)));
+    }
+    let metas: Vec<(Vec<ColumnMeta>, Vec<bool>)> = resultados
+        .iter()
+        .map(|(r, d)| (r.columns.clone(), d.clone()))
+        .collect();
+    let tipos = tipo_uniao(&metas)?;
+    let colunas = resultados
+        .first()
+        .map(|(r, _)| r.columns.clone())
+        .unwrap_or_default();
+    let mut linhas = Vec::new();
+    for (r, _) in resultados {
         for linha in r.rows {
             let convertida = linha
                 .into_iter()
@@ -274,7 +277,89 @@ fn uniao_todos(
             linhas.push(convertida);
         }
     }
-    Ok((colunas.unwrap_or_default(), linhas))
+    let colunas = colunas
+        .into_iter()
+        .zip(tipos)
+        .map(|(c, ty)| ColumnMeta { name: c.name, ty })
+        .collect();
+    Ok((colunas, linhas))
+}
+
+/// Colunas do ramo que são literal desconhecido: `NULL`, texto entre aspas, ou `$n` sem tipo. No
+/// PG, um desconhecido assume o tipo da outra coluna do UNION.
+fn desconhecidos(s: &Select) -> Vec<bool> {
+    s.projection
+        .iter()
+        .map(|item| {
+            matches!(
+                item,
+                SelectItem::Expr {
+                    expr: Expr::Literal(Value::Null | Value::Text(_)) | Expr::Param(_),
+                    ..
+                }
+            )
+        })
+        .collect()
+}
+
+/// Tipo de cada coluna do UNION ALL, pelos ramos (colunas, e quais são desconhecidas). Literal
+/// desconhecido não conta. Tipos numéricos dão o maior. Tipos diferentes e incompatíveis: `42804`.
+pub(crate) fn tipo_uniao(ramos: &[(Vec<ColumnMeta>, Vec<bool>)]) -> Result<Vec<DataType>> {
+    let n = ramos.first().map_or(0, |(c, _)| c.len());
+    if ramos.iter().any(|(c, _)| c.len() != n) {
+        return Err(Error::new(
+            sqlstate::SYNTAX_ERROR,
+            "each UNION query must have the same number of columns",
+        ));
+    }
+    let mut tipos = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut tipo: Option<DataType> = None;
+        for (colunas, desc) in ramos {
+            if desc.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let t = colunas[i].ty;
+            tipo = Some(match tipo {
+                None => t,
+                Some(a) => combinar(a, t)?,
+            });
+        }
+        tipos.push(tipo.unwrap_or(DataType::Text));
+    }
+    Ok(tipos)
+}
+
+fn combinar(a: DataType, b: DataType) -> Result<DataType> {
+    fn rank(t: DataType) -> Option<u8> {
+        match t {
+            DataType::Int2 => Some(0),
+            DataType::Int4 => Some(1),
+            DataType::Int8 => Some(2),
+            DataType::Float8 => Some(3),
+            _ => None,
+        }
+    }
+    if a == b {
+        return Ok(a);
+    }
+    if let (Some(x), Some(y)) = (rank(a), rank(b)) {
+        return Ok(if x >= y { a } else { b });
+    }
+    if matches!(
+        (a, b),
+        (DataType::Timestamp, DataType::TimestampTz) | (DataType::TimestampTz, DataType::Timestamp)
+    ) {
+        return Ok(DataType::TimestampTz);
+    }
+    Err(Error::new(
+        sqlstate::DATATYPE_MISMATCH,
+        format!(
+            "UNION types {} and {} cannot be matched",
+            a.name(),
+            b.name()
+        ),
+    ))
 }
 
 /// Executa um SELECT (com as derivadas dele materializadas) e devolve o resultado.
@@ -282,14 +367,6 @@ fn executar_select(s: &Select, db: &mut Database, session: &mut Session) -> Resu
     let mut s = s.clone();
     materializar_select(&mut s, db, session)?;
     executar(db, session, Statement::Select(Box::new(s)))
-}
-
-/// O comando tem derivada (no FROM, num JOIN, ou dentro de um IN) que ainda não foi materializada.
-pub(crate) fn precisa_materializar(stmt: &Statement) -> bool {
-    match stmt {
-        Statement::Select(s) => tem_derivada(s),
-        _ => false,
-    }
 }
 
 fn tem_derivada(s: &Select) -> bool {

@@ -324,13 +324,12 @@ fn undefined_function(name: &str) -> Error {
 /// como no `Describe` do Postgres.
 pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Vec<ColumnMeta>> {
     let db = session.visible(db);
-    if derivada::precisa_materializar(stmt) {
-        // As colunas de uma derivada só existem depois de calculá-la: descreve-se numa cópia.
-        let mut copia = db.clone();
-        let mut sessao = session.clone();
-        let mut materializado = stmt.clone();
-        derivada::materializar_stmt(&mut materializado, &mut copia, &mut sessao)?;
-        return describe(&copia, &sessao, &materializado);
+    // Com derivada, as colunas vêm da forma estática: nada é executado, então o `$n` ainda sem
+    // valor não atrapalha.
+    if let Some(forma) = derivada::estatica(stmt, db, session)?
+        && let Statement::Select(s) = &forma.stmt
+    {
+        return derivada::metas_de(s, &forma.tabelas, db, session);
     }
     match stmt {
         Statement::Select(select) if !select.joins.is_empty() => {
@@ -2305,9 +2304,7 @@ fn column<'a>(name: &str, table: Option<&'a Table>) -> Result<&'a Column> {
             // referência à consulta de fora (correlacionada), que o mirage ainda não suporta.
             Some((tabela, _)) => Error::new(
                 sqlstate::UNDEFINED_TABLE,
-                format!(
-                    "missing FROM-clause entry for table \"{tabela}\" (subconsulta correlacionada não suportada)"
-                ),
+                format!("missing FROM-clause entry for table \"{tabela}\""),
             ),
             None => Error::new(
                 sqlstate::UNDEFINED_COLUMN,

@@ -519,7 +519,8 @@ fn derivada_do_from(f: &TableFactor) -> Result<(Consulta, String)> {
     let nome = match alias {
         Some(a) if a.columns.is_empty() => ident_name(&a.name),
         Some(_) => return unsupported("alias de subconsulta com lista de colunas"),
-        None => "unnamed_subquery".to_owned(),
+        // Sem alias, a derivada não tem nome para ser qualificada (como no Postgres).
+        None => String::new(),
     };
     Ok((consulta_de_query((**subquery).clone())?, nome))
 }
@@ -711,35 +712,42 @@ fn fonte_do_from(
 /// Alias de tabela num `FROM` simples (`FROM t AS x`). Sem JOIN, o único qualificador válido é
 /// o alias ou o nome da tabela: o alias sai do `FROM` e `x.coluna` vira `coluna`. Outro
 /// qualificador continua sem tradução.
-/// Corpos de subconsulta guardados durante a normalização: os de IN, e os das derivadas do FROM.
-struct Guardadas {
-    ins: Vec<ast::Query>,
-    derivadas: Vec<ast::Query>,
-}
-
-/// Troca por `SELECT 1` o corpo das subconsultas de IN e das derivadas do FROM, e guarda os
-/// originais. `restaurar_subconsultas` põe tudo de volta.
-fn esconder_subconsultas(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Guardadas {
-    let mut ins = Vec::new();
-    let mut esconder_in = |x: &mut ast::Expr| {
-        if let ast::Expr::In {
-            target: ast::InTarget::Subquery(q),
-            ..
-        } = x
-        {
-            ins.push(std::mem::replace(&mut **q, marcador()));
+/// Corpos de subconsulta guardados durante a normalização de qualificadores: os de IN e os das
+/// derivadas do FROM. Cada corpo escondido vira um marcador com o seu número, e a restauração
+/// troca cada marcador pelo original certo. Assim a ordem em que o visitor passa pelos nós não
+/// importa, inclusive com IN dentro de IN.
+fn esconder_subconsultas(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Vec<ast::Query> {
+    let mut originais: Vec<ast::Query> = Vec::new();
+    loop {
+        let mut achou = false;
+        let mut esconder = |x: &mut ast::Expr| {
+            if let ast::Expr::In {
+                target: ast::InTarget::Subquery(q),
+                ..
+            } = x
+                && marcador_numero(q).is_none()
+            {
+                let k = originais.len();
+                originais.push(std::mem::replace(&mut **q, marcador(k)));
+                achou = true;
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        };
+        let _ = sqlparser::ast::visit_expressions_mut(&mut *s, &mut esconder);
+        if let Some(ob) = ordem.as_mut() {
+            let _ = sqlparser::ast::visit_expressions_mut(ob, &mut esconder);
         }
-        std::ops::ControlFlow::<()>::Continue(())
-    };
-    let _ = sqlparser::ast::visit_expressions_mut(&mut *s, &mut esconder_in);
-    if let Some(ob) = ordem.as_mut() {
-        let _ = sqlparser::ast::visit_expressions_mut(ob, &mut esconder_in);
+        for q in relacoes_derivadas(s) {
+            if marcador_numero(q).is_none() {
+                let k = originais.len();
+                originais.push(std::mem::replace(&mut **q, marcador(k)));
+                achou = true;
+            }
+        }
+        if !achou {
+            return originais;
+        }
     }
-    let derivadas = relacoes_derivadas(s)
-        .into_iter()
-        .map(|q| std::mem::replace(&mut **q, marcador()))
-        .collect();
-    Guardadas { ins, derivadas }
 }
 
 /// Derivadas do FROM e dos JOINs, na ordem em que aparecem.
@@ -758,43 +766,72 @@ fn relacoes_derivadas(s: &mut ast::Select) -> Vec<&mut Box<ast::Query>> {
     out
 }
 
-/// Desfaz `esconder_subconsultas`. As derivadas voltam primeiro: a ordem de visita dos IN depois
-/// disso é a mesma da ida.
+/// Desfaz `esconder_subconsultas`: repete a varredura até não sobrar marcador, porque um original
+/// restaurado pode conter outros marcadores (IN dentro de IN).
 fn restaurar_subconsultas(
     s: &mut ast::Select,
     ordem: &mut Option<ast::OrderBy>,
-    guardadas: Guardadas,
+    originais: Vec<ast::Query>,
 ) {
-    for (q, original) in relacoes_derivadas(s).into_iter().zip(guardadas.derivadas) {
-        **q = original;
-    }
-    let mut restos = guardadas.ins.into_iter();
-    let mut restaurar_in = |x: &mut ast::Expr| {
-        if let ast::Expr::In {
-            target: ast::InTarget::Subquery(q),
-            ..
-        } = x
-            && let Some(original) = restos.next()
-        {
-            **q = original;
+    let mut originais: Vec<Option<ast::Query>> = originais.into_iter().map(Some).collect();
+    loop {
+        let mut achou = false;
+        let mut restaurar = |x: &mut ast::Expr| {
+            if let ast::Expr::In {
+                target: ast::InTarget::Subquery(q),
+                ..
+            } = x
+                && let Some(k) = marcador_numero(q)
+                && let Some(original) = originais.get_mut(k).and_then(Option::take)
+            {
+                **q = original;
+                achou = true;
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        };
+        let _ = sqlparser::ast::visit_expressions_mut(&mut *s, &mut restaurar);
+        if let Some(ob) = ordem.as_mut() {
+            let _ = sqlparser::ast::visit_expressions_mut(ob, &mut restaurar);
         }
-        std::ops::ControlFlow::<()>::Continue(())
-    };
-    let _ = sqlparser::ast::visit_expressions_mut(&mut *s, &mut restaurar_in);
-    if let Some(ob) = ordem.as_mut() {
-        let _ = sqlparser::ast::visit_expressions_mut(ob, &mut restaurar_in);
+        for q in relacoes_derivadas(s) {
+            if let Some(k) = marcador_numero(q)
+                && let Some(original) = originais.get_mut(k).and_then(Option::take)
+            {
+                **q = original;
+                achou = true;
+            }
+        }
+        if !achou {
+            return;
+        }
     }
 }
 
-/// Consulta de marcação, usada no lugar de uma subconsulta enquanto ela está guardada.
-fn marcador() -> ast::Query {
-    match Parser::parse_sql(&PostgreSqlDialect {}, "SELECT 1") {
+const MARCADOR: &str = "mirage-marcador-";
+
+/// Consulta de marcação, usada no lugar de um corpo guardado: `SELECT 'mirage-marcador-<k>'`.
+fn marcador(k: usize) -> ast::Query {
+    match Parser::parse_sql(&PostgreSqlDialect {}, &format!("SELECT '{MARCADOR}{k}'")) {
         Ok(mut stmts) => match stmts.pop() {
             Some(ast::Statement::Query(q)) => *q,
-            _ => unreachable!("SELECT 1 é uma consulta"),
+            _ => unreachable!("o marcador é uma consulta"),
         },
-        Err(_) => unreachable!("SELECT 1 é um SQL válido"),
+        Err(_) => unreachable!("o marcador é um SQL válido"),
     }
+}
+
+/// Número do marcador, se a consulta for um marcador de `marcador`.
+fn marcador_numero(q: &ast::Query) -> Option<usize> {
+    let SetExpr::Select(sel) = q.body.as_ref() else {
+        return None;
+    };
+    let [ast::SelectItem::UnnamedExpr(ast::Expr::Value(vws))] = sel.projection.as_slice() else {
+        return None;
+    };
+    let ast::Value::SingleQuotedString(texto) = &vws.value else {
+        return None;
+    };
+    texto.strip_prefix(MARCADOR)?.parse().ok()
 }
 
 fn normalizar_alias(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Result<()> {
@@ -825,11 +862,10 @@ fn normalizar_alias(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Re
     // Derivada no FROM sem JOIN: o alias dela é o único qualificador, e continua no plano.
     let qualificadores = match s.from.as_slice() {
         [t] if t.joins.is_empty() => match &t.relation {
-            TableFactor::Derived { alias, .. } => vec![
-                alias
-                    .as_ref()
-                    .map_or_else(|| "unnamed_subquery".to_owned(), |a| ident_name(&a.name)),
-            ],
+            TableFactor::Derived { alias, .. } => match alias {
+                Some(a) => vec![ident_name(&a.name)],
+                None => Vec::new(),
+            },
             _ => qualificadores,
         },
         _ => qualificadores,

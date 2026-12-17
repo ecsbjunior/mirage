@@ -532,6 +532,14 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         .orderBy('a.id');
       assert.deepEqual(em_join.map((r) => r.id), [2, 3]);
 
+      // Parâmetro sobre a coluna de uma derivada que está em JOIN: o tipo vem da derivada.
+      const join_com_parametro = await knex('kder as a')
+        .join(knex('kder').select('id', 'valor').as('s'), 'a.id', 's.id')
+        .where('s.valor', '<', 8)
+        .select('a.id')
+        .orderBy('a.id');
+      assert.deepEqual(join_com_parametro.map((r) => r.id), [1, 2]);
+
       const uniao = await knex
         .select('*')
         .from(

@@ -90,3 +90,11 @@ SELECT id FROM isb1 WHERE cat IN (SELECT cat FROM isb1 WHERE id > 100)
 # skip: postgres
 statement error 42P01
 SELECT id FROM isb1 WHERE id IN (SELECT ref FROM isb2 WHERE isb2.ref = isb1.id)
+
+# IN dentro de IN. A restauração das subconsultas precisa devolver cada corpo ao seu lugar: com a
+# ordem trocada, a subconsulta de dentro iria para a de fora e o resultado mudaria (sai 2, 3).
+query I
+SELECT id FROM isb1 WHERE id IN (SELECT ref FROM isb2 WHERE ref IN (SELECT id FROM isb1 WHERE id > 1)) ORDER BY id
+----
+3
+
