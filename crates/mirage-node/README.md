@@ -35,7 +35,8 @@ m.query('insert into usuarios values ($1, $2)', [1, 'Ana']);
 `createKnex` não abre socket nem porta. O `knex` fala direto com o banco em memória:
 
 ```js
-const { Mirage } = require('mirage');
+// Em um arquivo .mjs (ou dentro de uma função async, com require)
+import { Mirage } from 'mirage';
 
 const m = new Mirage();
 const knex = m.createKnex({ pool: { min: 0, max: 3 } });
@@ -48,6 +49,15 @@ await knex('usuarios').insert({ id: 1, nome: 'Ana' });
 console.log(await knex('usuarios').where('id', 1)); // [ { id: 1, nome: 'Ana' } ]
 
 await knex.destroy();
+```
+
+### Conversores de tipo
+
+`conversores` troca a conversão de um tipo do PostgreSQL por OID, como `pg.types.setTypeParser`, só para esta instância. Os OIDs são os do catálogo do PostgreSQL (`20` é `int8`, `1114` é `timestamp`, `1184` é `timestamptz`):
+
+```js
+const m = new Mirage();
+const knex = m.createKnex({ conversores: { 20: (v) => parseInt(v, 10) } });
 ```
 
 `client` e `connection` não podem ser passados: o mirage define os dois. Passar qualquer um lança `TypeError`.
@@ -105,7 +115,8 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | `float()` / tipo `real` | `0A000` | Use `double` |
 | Parâmetros `Buffer` ou arrays | `0A000` (só `createKnex`) | O `pg` converte arrays em texto antes de enviar, então pelo protocolo não dão erro |
 | `timestamp(p)`, `interval`, `date`, `time` | `0A000` | Só `timestamp`, `timestamptz` e `uuid`, sem precisão informada. Texto de `timestamptz` sai em UTC, e entrada sem offset também é lida em UTC |
-| `gen_random_uuid()`, operadores de `jsonb` (`->`, `@>`) e o tipo `json` | `0A000` | Ainda não suportados. `jsonb` como coluna já é aceito |
+| `gen_random_uuid()` | `42883` | Função inexistente. Gere o uuid na aplicação |
+| Operadores de `jsonb` (`->`, `@>`) e o tipo `json` | `0A000` | Ainda não suportados. `jsonb` como coluna já é aceito |
 | `CREATE INDEX` com método, `INCLUDE` ou opções avançadas | `0A000` | Aceito: `WHERE` (índice parcial, `UNIQUE` vale só dentro do predicado), colunas simples em `btree` |
 | `ON CONFLICT ON CONSTRAINT`, `WHERE` no alvo ou no `DO UPDATE` | `0A000` | `ON CONFLICT (colunas)` com `DO NOTHING` ou `DO UPDATE SET` funciona, e o alvo precisa casar com uma chave única |
 | Chave estrangeira com `ON UPDATE` diferente de `NO ACTION`, `ON DELETE SET DEFAULT`, `DEFERRABLE` ou `MATCH FULL` | `0A000` | `ON DELETE` aceita `NO ACTION`, `RESTRICT`, `CASCADE` e `SET NULL`. Sem deferrable: a conferência é imediata, não ao fim da transação |
