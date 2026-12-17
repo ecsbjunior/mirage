@@ -170,6 +170,17 @@ export function registerKnexSuite(path, { createFn: create, destroyFn }) {
       await knex.raw('create schema suite_a; create schema suite_b;');
       const a = await create({ searchPath: ['suite_a'] });
       const b = await create({ searchPath: ['suite_b'] });
+      try {
+        await a.schema.createTable('itens', (t) => t.integer('x'));
+        await a('itens').insert({ x: 1 });
+        assert.equal((await a('itens')).length, 1);
+        await assert.rejects(b('itens'), (err) => err.code === '42P01');
+      } finally {
+        await destroyFn(a);
+        await destroyFn(b);
+      }
+    });
+
     test('dropTable e dropTableIfExists', async () => {
       await knex.schema.createTable('tmp_drop', (t) => t.integer('a'));
       await knex.schema.dropTable('tmp_drop');
@@ -324,17 +335,6 @@ export function registerKnexSuite(path, { createFn: create, destroyFn }) {
       assert.deepEqual((await knex('tmp_filho').orderBy('id')).map((r) => r.id), [11]);
       await knex.schema.dropTable('tmp_filho');
       await knex.schema.dropTable('tmp_pai');
-    });
-
-      try {
-        await a.schema.createTable('itens', (t) => t.integer('x'));
-        await a('itens').insert({ x: 1 });
-        assert.equal((await a('itens')).length, 1);
-        await assert.rejects(b('itens'), (err) => err.code === '42P01');
-      } finally {
-        await destroyFn(a);
-        await destroyFn(b);
-      }
     });
 
     test('join pelo knex: inner, left, alias, where com parâmetro e order by qualificado', async () => {
