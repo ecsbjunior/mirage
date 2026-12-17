@@ -95,3 +95,30 @@ SELECT DISTINCT cat FROM gv ORDER BY valor
 
 statement error 42P10
 SELECT DISTINCT ON (loja) loja, valor FROM gv ORDER BY valor, loja
+
+query I
+SELECT coalesce(sum(valor), 0) FROM gv WHERE valor > 100
+----
+0
+
+query I
+SELECT sum(valor) + 1 FROM gv
+----
+50
+
+statement error 42803
+SELECT sum(1 + count(*)) FROM gv
+
+statement error 42803
+SELECT id FROM gv WHERE coalesce(sum(valor), 0) > 1
+
+query II
+SELECT DISTINCT ON (loja, cat) loja, cat FROM gv WHERE loja IS NOT NULL ORDER BY loja
+----
+1	a
+1	b
+2	b
+2	NULL
+
+statement error 42P10
+SELECT DISTINCT ON (cat) cat FROM gv ORDER BY loja

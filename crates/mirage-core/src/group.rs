@@ -12,7 +12,7 @@ use crate::catalog::Column;
 use crate::error::{Error, Result, sqlstate};
 use crate::exec::{aggregate, any_node, compare_keys, constant_count, eval, passes};
 use crate::index::IndexKey;
-use crate::plan::{ColumnMeta, Distinct, Expr, QueryResult, Select};
+use crate::plan::{ColumnMeta, Distinct, Expr, OrderBy, QueryResult, Select};
 use crate::types::Value;
 
 /// Um grupo: os valores das chaves de GROUP BY e as linhas que pertencem a ele.
@@ -221,12 +221,14 @@ fn checar_distinct(select: &Select, exprs: &[Expr]) -> Result<()> {
             Ok(())
         }
         Some(Distinct::Em(es)) => {
-            // Como no Postgres, as expressões de DISTINCT ON têm de estar no início do ORDER BY.
-            let inicio = select.order_by.len() >= es.len()
-                && es
-                    .iter()
-                    .all(|e| select.order_by[..es.len()].iter().any(|o| o.expr == *e));
-            if !select.order_by.is_empty() && !inicio {
+            // Como no Postgres, o início do ORDER BY tem de ser feito só de expressões de
+            // DISTINCT ON; se o ORDER BY tiver as `k` primeiras, elas são as da lista.
+            let k = es.len();
+            let ordem = &select.order_by;
+            let inicio = &ordem[..k.min(ordem.len())];
+            let errado = inicio.iter().any(|o| !es.contains(&o.expr))
+                || (ordem.len() >= k && es.iter().any(|e| !inicio.iter().any(|o| o.expr == *e)));
+            if errado {
                 return Err(Error::new(
                     sqlstate::INVALID_COLUMN_REFERENCE,
                     "SELECT DISTINCT ON expressions must match initial ORDER BY expressions",
@@ -235,6 +237,23 @@ fn checar_distinct(select: &Select, exprs: &[Expr]) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Ordenação efetiva. Com DISTINCT ON, as expressões que faltam no ORDER BY entram no fim, como
+/// o Postgres faz: assim a linha escolhida por grupo de chaves é a primeira dessa ordem.
+fn ordem_efetiva(select: &Select) -> Vec<OrderBy> {
+    let mut ordem = select.order_by.clone();
+    if let Some(Distinct::Em(es)) = &select.distinct {
+        for e in es {
+            if !ordem.iter().any(|o| o.expr == *e) {
+                ordem.push(OrderBy {
+                    expr: e.clone(),
+                    desc: false,
+                });
+            }
+        }
+    }
+    ordem
 }
 
 /// Monta as linhas de saída de cada contexto (linha ou grupo), ordena, remove repetidos e aplica
@@ -246,14 +265,14 @@ fn finalizar<C>(
     contextos: Vec<C>,
     avaliar: impl Fn(&Expr, &C) -> Result<Value>,
 ) -> Result<QueryResult> {
+    let ordens = ordem_efetiva(select);
     let mut itens: Vec<Item> = Vec::with_capacity(contextos.len());
     for c in &contextos {
         let saida = exprs
             .iter()
             .map(|e| avaliar(e, c))
             .collect::<Result<Vec<_>>>()?;
-        let ordem = select
-            .order_by
+        let ordem = ordens
             .iter()
             .map(|o| avaliar(&o.expr, c))
             .collect::<Result<Vec<_>>>()?;
@@ -268,10 +287,10 @@ fn finalizar<C>(
     }
 
     // A ordenação é estável: empates mantêm a ordem de entrada.
-    if !select.order_by.is_empty() {
+    if !ordens.is_empty() {
         let mut failure = None;
         itens.sort_by(|a, b| {
-            let ord: Ordering = compare_keys(&a.1, &b.1, &select.order_by, &mut failure);
+            let ord: Ordering = compare_keys(&a.1, &b.1, &ordens, &mut failure);
             ord
         });
         if let Some(err) = failure {

@@ -1623,7 +1623,15 @@ pub(crate) fn any_node(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
         Expr::And(a, b) | Expr::Or(a, b) => any_node(a, pred) || any_node(b, pred),
         Expr::Compare { left, right, .. } => any_node(left, pred) || any_node(right, pred),
         Expr::Aggregate { arg: Some(a), .. } => any_node(a, pred),
-        _ => false,
+        Expr::Like { expr, pattern, .. } => any_node(expr, pred) || any_node(pattern, pred),
+        Expr::Coalesce(xs) => xs.iter().any(|x| any_node(x, pred)),
+        Expr::Arith { left, right, .. } => any_node(left, pred) || any_node(right, pred),
+        Expr::Column(_)
+        | Expr::Literal(_)
+        | Expr::Param(_)
+        | Expr::Default
+        | Expr::Function(_)
+        | Expr::Aggregate { arg: None, .. } => false,
     }
 }
 
