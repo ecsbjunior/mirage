@@ -2,10 +2,10 @@
 
 Banco em memória que imita PostgreSQL, para testes automatizados. Você usa o `knex` (ou o `pg`) como usaria contra um Postgres de verdade, mas sem instalar nem subir nada.
 
-Publicado no npm como `@ecsbjunior/mirage`. Só Linux x64: o pacote declara `os` e `cpu`, então a instalação falha em outras plataformas.
+Publicado no npm como `mirage-node`. Só Linux x64: o pacote declara `os` e `cpu`, então a instalação falha em outras plataformas.
 
 ```sh
-npm install @ecsbjunior/mirage
+npm install mirage-node
 npm install knex   # só se for usar createKnex
 ```
 
@@ -19,7 +19,7 @@ npm install knex   # só se for usar createKnex
 | `await m.listen({ port? })` | Servidor no protocolo PostgreSQL | Outros drivers, `psql`, ou teste de compatibilidade |
 
 ```js
-const { Mirage } = require('@ecsbjunior/mirage');
+const { Mirage } = require('mirage-node');
 
 const m = new Mirage();
 m.query('create table usuarios (id int4 primary key, nome text)');
@@ -32,7 +32,7 @@ m.query('insert into usuarios values ($1, $2)', [1, 'Ana']);
 
 ```js
 // Em um arquivo .mjs (ou dentro de uma função async, com require)
-import { Mirage } from '@ecsbjunior/mirage';
+import { Mirage } from 'mirage-node';
 
 const m = new Mirage();
 const knex = m.createKnex({ pool: { min: 0, max: 3 } });
@@ -141,7 +141,7 @@ npm run test:wire    # suíte pelo protocolo (pg real)
 
 ## Distribuição
 
-Publicado como `@ecsbjunior/mirage`, com o binário `lib/mirage.linux-x64-gnu.node` incluído. O `prepublishOnly` recompila em release antes de publicar. Só Linux x64 por enquanto: para outras plataformas, falta gerar um pacote por plataforma (padrão do napi-rs) com uma CI que compile cada alvo.
+Publicado como `mirage-node`, com o binário `lib/mirage.linux-x64-gnu.node` incluído. O `prepublishOnly` recompila em release antes de publicar. Só Linux x64 por enquanto: para outras plataformas, falta gerar um pacote por plataforma (padrão do napi-rs) com uma CI que compile cada alvo.
 
 ## Benchmark: mirage x pg-mem
 

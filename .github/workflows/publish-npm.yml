@@ -1,4 +1,4 @@
-# Publica @ecsbjunior/mirage no npm quando uma tag v* é enviada, ou manualmente.
+# Publica mirage-node no npm quando uma tag v* é enviada, ou manualmente.
 # Usa publicação confiável (OIDC): nenhum token do npm fica guardado no GitHub.
 # Pré-requisito único: no npm, em Settings do pacote > Trusted Publisher, configure
 #   Owner: ecsbjunior | Repository: mirage | Workflow: publish-npm.yml
