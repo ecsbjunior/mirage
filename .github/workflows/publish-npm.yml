@@ -4,7 +4,7 @@
 #   Owner: ecsbjunior | Repository: mirage | Workflow: publish-npm.yml
 # A primeira publicação do pacote é manual (o npm só aceita publicador confiável em pacote existente).
 
-name: publish-npm
+name: PUBLISH NPM
 
 on:
   push:
