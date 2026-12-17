@@ -1,0 +1,67 @@
+# Publica @ecsbjunior/mirage no npm quando uma tag v* é enviada, ou manualmente.
+# Usa publicação confiável (OIDC): nenhum token do npm fica guardado no GitHub.
+# Pré-requisito único: no npm, em Settings do pacote > Trusted Publisher, configure
+#   Owner: ecsbjunior | Repository: mirage | Workflow: publish-npm.yml
+# A primeira publicação do pacote é manual (o npm só aceita publicador confiável em pacote existente).
+
+name: publish-npm
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/mirage-node
+    permissions:
+      contents: read
+      id-token: write   # OIDC para a publicação confiável e para a procedência (provenance)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/mirage-node/package-lock.json
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Conferir que a tag bate com a versão do pacote
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          versao=$(node -p "require('./package.json').version")
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$versao" != "$tag" ]; then
+            echo "A tag $GITHUB_REF_NAME não bate com a versão $versao do package.json"
+            exit 1
+          fi
+
+      - name: Build de release e testes
+        run: |
+          npm run build
+          npm test
+          npm run test:wire
+
+      - name: npm com suporte a publicação confiável
+        run: npm install -g npm@^11.5.1
+
+      - name: Publicar
+        run: npm publish --provenance --access public
