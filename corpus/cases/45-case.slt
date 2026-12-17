@@ -1,0 +1,58 @@
+# CASE WHEN (pesquisada e simples), sem ELSE dá NULL, usado em WHERE, ORDER BY e agregação.
+# Conferido contra o PostgreSQL 17.
+# transacao-propria
+# limpar: cs
+
+query I
+SELECT CASE WHEN 1>0 THEN 'a' ELSE 'b' END
+----
+a
+
+query I
+SELECT CASE WHEN 1<0 THEN 'a' END
+----
+NULL
+
+query I
+SELECT CASE 2 WHEN 1 THEN 'x' WHEN 2 THEN 'y' ELSE 'z' END
+----
+y
+
+statement ok
+CREATE TABLE cs (id int4 PRIMARY KEY, v int4, s text);
+
+statement ok
+INSERT INTO cs VALUES (1, 5, 'a'), (2, NULL, 'b'), (3, 20, NULL);
+
+query I
+SELECT CASE WHEN v > 10 THEN 'alto' WHEN v IS NULL THEN 'sem' ELSE 'baixo' END FROM cs ORDER BY id
+----
+baixo
+sem
+alto
+
+query I
+SELECT sum(CASE WHEN v > 10 THEN 1 ELSE 0 END) FROM cs
+----
+1
+
+# Sem ELSE, o valor é NULL quando nenhuma condição vale (NULL não conta como verdadeiro).
+query I
+SELECT CASE WHEN v > 10 THEN 'x' END FROM cs ORDER BY id
+----
+NULL
+NULL
+x
+
+query I
+SELECT id FROM cs WHERE CASE WHEN v IS NULL THEN false ELSE v > 3 END ORDER BY id
+----
+1
+3
+
+query I
+SELECT id FROM cs ORDER BY CASE s WHEN 'a' THEN 2 ELSE 1 END, id
+----
+2
+3
+1

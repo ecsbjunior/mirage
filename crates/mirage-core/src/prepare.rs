@@ -361,6 +361,15 @@ impl Inference {
                     self.walk(a, table, None);
                 }
             }
+            Expr::Case { whens, default } => {
+                for (c, x) in whens {
+                    self.walk(c, table, Some(DataType::Bool));
+                    self.walk(x, table, expect);
+                }
+                if let Some(d) = default {
+                    self.walk(d, table, expect);
+                }
+            }
             // O primeiro argumento de `date_part` e `date_trunc` é a unidade, um texto.
             Expr::Call { args, .. } => {
                 for (i, a) in args.iter().enumerate() {
@@ -425,6 +434,15 @@ fn substitute(e: &mut Expr, values: &[Value]) {
         Expr::Coalesce(args) => {
             for a in args {
                 substitute(a, values);
+            }
+        }
+        Expr::Case { whens, default } => {
+            for (c, x) in whens.iter_mut() {
+                substitute(c, values);
+                substitute(x, values);
+            }
+            if let Some(d) = default {
+                substitute(d, values);
             }
         }
         Expr::InSubquery { expr, select, .. } => {

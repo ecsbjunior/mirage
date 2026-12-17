@@ -1063,6 +1063,32 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             _ => Expr::Literal(literal(e)?),
         },
         E::Nested(inner) => expr(inner)?,
+        E::Case {
+            operand,
+            conditions,
+            else_result,
+            ..
+        } => {
+            let operando = operand.as_deref().map(expr).transpose()?;
+            let mut whens = Vec::with_capacity(conditions.len());
+            for quando in conditions {
+                let condicao = match &operando {
+                    // Forma simples: `CASE x WHEN v` vira `x = v`.
+                    Some(x) => Expr::Compare {
+                        op: CmpOp::Eq,
+                        left: Box::new(x.clone()),
+                        right: Box::new(expr(&quando.condition)?),
+                    },
+                    None => expr(&quando.condition)?,
+                };
+                whens.push((condicao, expr(&quando.result)?));
+            }
+            let default = else_result
+                .as_deref()
+                .map(|e| expr(e).map(Box::new))
+                .transpose()?;
+            Expr::Case { whens, default }
+        }
         E::Cast {
             kind: ast::CastKind::Cast | ast::CastKind::DoubleColon,
             expr: inner,

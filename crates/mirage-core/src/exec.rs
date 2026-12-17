@@ -1741,6 +1741,33 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
             }
             Some(DataType::Bool)
         }
+        Expr::Case { whens, default } => {
+            let mut tipo: Option<DataType> = None;
+            let mut resultados: Vec<&Expr> = Vec::with_capacity(whens.len() + 1);
+            for (c, x) in whens {
+                check_expr(c, table)?;
+                resultados.push(x);
+            }
+            resultados.extend(default.as_deref());
+            for x in resultados {
+                if let Some(t) = check_expr(x, table)? {
+                    tipo = Some(match tipo {
+                        None => t,
+                        Some(atual) => common_type(atual, t).ok_or_else(|| {
+                            Error::new(
+                                sqlstate::DATATYPE_MISMATCH,
+                                format!(
+                                    "CASE types {} and {} cannot be matched",
+                                    atual.name(),
+                                    t.name()
+                                ),
+                            )
+                        })?,
+                    });
+                }
+            }
+            tipo
+        }
         Expr::Coalesce(args) => {
             let mut tipo: Option<DataType> = None;
             for a in args {
@@ -1791,6 +1818,12 @@ fn static_type(e: &Expr, cols: &[Column]) -> Option<DataType> {
     match e {
         Expr::Column(name) => cols.iter().find(|c| &c.name == name).map(|c| c.ty),
         Expr::Literal(v) => v.data_type(),
+        Expr::Case { whens, default } => whens
+            .iter()
+            .map(|(_, x)| x)
+            .chain(default.as_deref())
+            .filter_map(|x| static_type(x, cols))
+            .reduce(|a, b| common_type(a, b).unwrap_or(a)),
         Expr::Coalesce(args) => args
             .iter()
             .filter_map(|a| static_type(a, cols))
@@ -1993,6 +2026,12 @@ pub(crate) fn any_node(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
         Expr::Aggregate { arg: Some(a), .. } => any_node(a, pred),
         Expr::Like { expr, pattern, .. } => any_node(expr, pred) || any_node(pattern, pred),
         Expr::Coalesce(xs) => xs.iter().any(|x| any_node(x, pred)),
+        Expr::Case { whens, default } => {
+            whens
+                .iter()
+                .any(|(c, x)| any_node(c, pred) || any_node(x, pred))
+                || default.as_deref().is_some_and(|d| any_node(d, pred))
+        }
         Expr::Cast { expr, .. } => any_node(expr, pred),
         Expr::Call { args, .. } => args.iter().any(|x| any_node(x, pred)),
         Expr::InSubquery { expr, .. } => any_node(expr, pred),
@@ -2521,6 +2560,7 @@ fn projection_of(
                     (None, Expr::Column(c)) => c.rsplit('.').next().unwrap_or(c).to_owned(),
                     (None, Expr::Aggregate { func, .. }) => func.name().to_owned(),
                     (None, Expr::Coalesce(_)) => "coalesce".to_owned(),
+                    (None, Expr::Case { .. }) => "case".to_owned(),
                     (None, Expr::Call { name, .. }) => name.to_string(),
                     (None, _) => "?column?".to_owned(),
                 };
@@ -2652,6 +2692,26 @@ pub(crate) fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value>
                 .map(|a| eval(a, row, cols))
                 .collect::<Result<Vec<_>>>()?;
             chamada_de_data(name, &vals)?
+        }
+        Expr::Case { whens, default } => {
+            // O tipo vem das ramificações, como no COALESCE: o valor escolhido é convertido para ele.
+            let tipo = static_type(expr, cols);
+            let mut escolhido = None;
+            for (c, x) in whens {
+                if passes(&eval(c, row, cols)?) {
+                    escolhido = Some(x);
+                    break;
+                }
+            }
+            let v = match (escolhido, default) {
+                (Some(x), _) => eval(x, row, cols)?,
+                (None, Some(d)) => eval(d, row, cols)?,
+                (None, None) => Value::Null,
+            };
+            match tipo {
+                Some(t) if !v.is_null() => v.coerce_to(t)?,
+                _ => v,
+            }
         }
         Expr::Coalesce(args) => {
             // O tipo do resultado vem das colunas, para que um NULL não mude o tipo do valor.

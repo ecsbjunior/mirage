@@ -212,6 +212,13 @@ fn substituir(e: &Expr, ctx: &Ctx, grupo: &Grupo) -> Result<Expr> {
             insensitive: *insensitive,
         },
         Expr::Coalesce(xs) => Expr::Coalesce(xs.iter().map(&r).collect::<Result<Vec<_>>>()?),
+        Expr::Case { whens, default } => Expr::Case {
+            whens: whens
+                .iter()
+                .map(|(c, x)| Ok((r(c)?, r(x)?)))
+                .collect::<Result<Vec<_>>>()?,
+            default: default.as_deref().map(&r).transpose()?.map(Box::new),
+        },
         Expr::Call { name, args } => Expr::Call {
             name: name.clone(),
             args: args
@@ -265,6 +272,13 @@ fn verificar_agrupamento(e: &Expr, chaves: &[Expr], dep: &[String]) -> Result<()
             v(pattern)
         }
         Expr::Coalesce(xs) => xs.iter().try_for_each(v),
+        Expr::Case { whens, default } => {
+            for (c, x) in whens {
+                v(c)?;
+                v(x)?;
+            }
+            default.as_deref().map_or(Ok(()), v)
+        }
         Expr::Call { args, .. } => args.iter().try_for_each(v),
         Expr::InSubquery { expr, .. } => v(expr),
         Expr::InList { expr, list, .. } => {

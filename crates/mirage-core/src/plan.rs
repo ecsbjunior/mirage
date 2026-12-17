@@ -47,6 +47,12 @@ pub enum Expr {
     },
     /// `coalesce(a, b, ...)`: o primeiro valor que não é NULL.
     Coalesce(Vec<Expr>),
+    /// `CASE WHEN c THEN r ... ELSE d END`. A forma simples (`CASE x WHEN v`) chega como
+    /// `x = v` em cada condição. Sem `ELSE`, o resultado é NULL.
+    Case {
+        whens: Vec<(Expr, Expr)>,
+        default: Option<Box<Expr>>,
+    },
     /// `left op right`, com a promoção de tipos do Postgres. `NULL` propaga.
     Arith {
         op: ArithOp,
@@ -476,6 +482,15 @@ pub(crate) fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         Expr::Coalesce(args) => {
             for a in args {
                 visit_mut(a, f);
+            }
+        }
+        Expr::Case { whens, default } => {
+            for (c, r) in whens.iter_mut() {
+                visit_mut(c, f);
+                visit_mut(r, f);
+            }
+            if let Some(d) = default {
+                visit_mut(d, f);
             }
         }
         Expr::Call { args, .. } => {
