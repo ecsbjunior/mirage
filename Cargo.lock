@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "mirage-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "mirage-node"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mirage-core",
  "mirage-pgwire",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "mirage-pgwire"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "mirage-sql"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mirage-core",
  "postgres",

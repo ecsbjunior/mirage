@@ -1,6 +1,6 @@
 {
   "name": "mirage-node",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Banco de dados em memória que imita o PostgreSQL, para testes automatizados. Use com knex ou pg, sem socket.",
   "keywords": [
     "postgres",
