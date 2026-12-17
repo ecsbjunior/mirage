@@ -97,6 +97,7 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | `SET search_path` dentro de transação | — | Não é desfeito pelo `ROLLBACK` (o Postgres desfaz) |
 | `stream()` do knex | `0A000` | Só `createKnex` (no protocolo, o `pg` de verdade decide) |
 | `.timeout(ms, { cancel: true })` | erro do knex | O mirage não cancela consultas em andamento |
+| `sum` de `bigint` | — | Dá `numeric` exato (inteiro), que volta como string, como no Postgres. Sem casas decimais |
 | `float()` / tipo `real` | `0A000` | Use `double` |
 | Parâmetros `Buffer` ou arrays | `0A000` (só `createKnex`) | O `pg` converte arrays em texto antes de enviar, então pelo protocolo não dão erro |
 | `timestamp(p)`, `interval`, `date`, `time` | `0A000` | Só `timestamp`, `timestamptz` e `uuid`, sem precisão informada. Sessão sempre em UTC |

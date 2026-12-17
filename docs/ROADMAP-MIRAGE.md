@@ -48,7 +48,7 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 - `DROP TABLE` (hoje só `DROP SCHEMA` funciona).
 - `ALTER TABLE ... ADD COLUMN`.
 - `CREATE INDEX` (pode ser aceito como índice nomeado sobre o índice do item 1).
-- Tipos `float4`/`real`, `numeric`, `date` e `timestamp`.
+- Tipos `float4`/`real`, `numeric` com casas decimais, `date` e `timestamp`. `numeric` inteiro já existe para `sum(bigint)` (ver `docs/PLANO-NUMERIC.md`).
 
 ## Já concluídos nesta frente
 
