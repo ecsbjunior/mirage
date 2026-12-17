@@ -1,8 +1,27 @@
 {
-  "name": "mirage",
+  "name": "@ecsbjunior/mirage",
   "version": "0.1.0",
-  "private": true,
-  "description": "Banco de dados em memória que imita o PostgreSQL, para testes",
+  "description": "Banco de dados em memória que imita o PostgreSQL, para testes automatizados. Use com knex ou pg, sem socket.",
+  "keywords": [
+    "postgres",
+    "postgresql",
+    "database",
+    "in-memory",
+    "testing",
+    "knex",
+    "sql",
+    "mock"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ecsbjunior/mirage.git",
+    "directory": "crates/mirage-node"
+  },
+  "homepage": "https://github.com/ecsbjunior/mirage/tree/main/crates/mirage-node#readme",
+  "bugs": {
+    "url": "https://github.com/ecsbjunior/mirage/issues"
+  },
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "napi": {
@@ -16,7 +35,8 @@
     "build:debug": "napi build --platform --output-dir lib --js binding.js --dts binding.d.ts",
     "test": "node --test \"lib/test/*.test.mjs\"",
     "test:wire": "node --test \"lib/test/wire/*.test.mjs\"",
-    "bench": "npm run build && node bench/run.mjs"
+    "bench": "npm run build && node bench/run.mjs",
+    "prepublishOnly": "npm run build"
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.0.0",
@@ -27,12 +47,19 @@
   "engines": {
     "node": ">=18"
   },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
   "files": [
     "lib/index.js",
     "lib/index.d.ts",
     "lib/binding.js",
     "lib/binding.d.ts",
-    "lib/knex.js"
+    "lib/knex.js",
+    "lib/mirage.linux-x64-gnu.node"
   ],
   "peerDependencies": {
     "knex": ">=3.3.0 <4"
@@ -41,5 +68,8 @@
     "knex": {
       "optional": true
     }
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

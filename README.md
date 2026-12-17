@@ -4,7 +4,7 @@ Banco de dados em memória que imita o PostgreSQL, feito para testes automatizad
 
 Escrito em Rust, com um binding para Node.js (napi-rs). O objetivo é ser rápido para criar e descartar bancos de teste, e fiel ao PostgreSQL no subconjunto que implementa.
 
-> **Status:** em desenvolvimento e sem publicação (nem no npm, nem no crates.io). Implementa um subconjunto do PostgreSQL. O que não existe é recusado com SQLSTATE, mas há divergências silenciosas conhecidas (ver [Limitações](#limitações)). Não substitui um Postgres real para validar comportamento em produção.
+> **Status:** em desenvolvimento. Publicado no npm como [`@ecsbjunior/mirage`](https://www.npmjs.com/package/@ecsbjunior/mirage) (só Linux x64); os crates Rust não são publicados. Implementa um subconjunto do PostgreSQL. O que não existe é recusado com SQLSTATE, mas há divergências silenciosas conhecidas (ver [Limitações](#limitações)). Não substitui um Postgres real para validar comportamento em produção.
 
 ## Por que existe
 
@@ -53,17 +53,12 @@ As decisões de arquitetura estão em [`docs/adr/`](docs/adr/):
 
 ## Uso com Node.js
 
-Ainda não está no npm. Hoje ele se instala a partir do diretório do repositório:
-
 ```sh
-cd crates/mirage-node
-npm install
-npm run build                               # gera o binding para esta plataforma
-
-cd /caminho/do/seu/projeto
-npm install /caminho/para/mirage/crates/mirage-node
+npm install @ecsbjunior/mirage
 npm install knex                            # só para createKnex
 ```
+
+Requer Linux x64 (o pacote declara `os` e `cpu`, então a instalação falha em outras plataformas). Para desenvolver o próprio mirage, veja [Testes](#testes).
 
 Quatro formas de uso:
 
@@ -77,7 +72,7 @@ Quatro formas de uso:
 Exemplo (ESM, em um arquivo `.mjs`):
 
 ```js
-import { Mirage } from 'mirage';
+import { Mirage } from '@ecsbjunior/mirage';
 
 const m = new Mirage();
 const knex = m.createKnex();

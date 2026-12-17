@@ -2,16 +2,12 @@
 
 Banco em memória que imita PostgreSQL, para testes automatizados. Você usa o `knex` (ou o `pg`) como usaria contra um Postgres de verdade, mas sem instalar nem subir nada.
 
-O pacote ainda não está publicado no registro do npm. Hoje ele se instala a partir do diretório do repositório, com o binário compilado:
+Publicado no npm como `@ecsbjunior/mirage`. Só Linux x64: o pacote declara `os` e `cpu`, então a instalação falha em outras plataformas.
 
 ```sh
-cd crates/mirage-node && npm run build           # gera o binário para esta plataforma
-cd /caminho/do/seu/projeto
-npm install /caminho/para/mirage/crates/mirage-node
+npm install @ecsbjunior/mirage
 npm install knex   # só se for usar createKnex
 ```
-
-Instalar pelo `.tgz` de `npm pack` não serve ainda: o binário `.node` não entra no tarball (ver "Distribuição" abaixo).
 
 ## Quatro formas de usar
 
@@ -23,7 +19,7 @@ Instalar pelo `.tgz` de `npm pack` não serve ainda: o binário `.node` não ent
 | `await m.listen({ port? })` | Servidor no protocolo PostgreSQL | Outros drivers, `psql`, ou teste de compatibilidade |
 
 ```js
-const { Mirage } = require('mirage');
+const { Mirage } = require('@ecsbjunior/mirage');
 
 const m = new Mirage();
 m.query('create table usuarios (id int4 primary key, nome text)');
@@ -36,7 +32,7 @@ m.query('insert into usuarios values ($1, $2)', [1, 'Ana']);
 
 ```js
 // Em um arquivo .mjs (ou dentro de uma função async, com require)
-import { Mirage } from 'mirage';
+import { Mirage } from '@ecsbjunior/mirage';
 
 const m = new Mirage();
 const knex = m.createKnex({ pool: { min: 0, max: 3 } });
@@ -145,7 +141,7 @@ npm run test:wire    # suíte pelo protocolo (pg real)
 
 ## Distribuição
 
-O pacote ainda não tem publicação: o `files` do `package.json` lista só os arquivos JS, e o binário `mirage.<plataforma>.node` fica de fora do tarball. Para publicar, falta gerar um pacote por plataforma (padrão do napi-rs) e uma etapa de release. Até lá, use o caminho local descrito acima.
+Publicado como `@ecsbjunior/mirage`, com o binário `lib/mirage.linux-x64-gnu.node` incluído. O `prepublishOnly` recompila em release antes de publicar. Só Linux x64 por enquanto: para outras plataformas, falta gerar um pacote por plataforma (padrão do napi-rs) com uma CI que compile cada alvo.
 
 ## Benchmark: mirage x pg-mem
 
