@@ -1,6 +1,6 @@
 # Plano: IN (SELECT ...) com subconsulta não correlacionada
 
-Status: implementado. Motivação: 8 falhas da suíte do Nimbus com `x IN (SELECT ...)` em vendas,
+Status: implementado (commit `3b3d933`). Suíte do Nimbus: 1668 passando, 50 falhando, sem falha nova. Motivação: 8 falhas da suíte do Nimbus com `x IN (SELECT ...)` em vendas,
 receitas e preços.
 
 ## Escopo
