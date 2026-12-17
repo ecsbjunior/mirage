@@ -7,7 +7,7 @@
 use crate::catalog::{Column, Database, Table, TableName};
 use crate::error::{Error, Result, sqlstate};
 use crate::exec::{eval, passes};
-use crate::plan::{Expr, JoinKind, Select, SelectItem, Statement, visit_mut};
+use crate::plan::{Distinct, Expr, JoinKind, Select, SelectItem, Statement, visit_mut};
 use crate::session::Session;
 use crate::types::Value;
 
@@ -115,6 +115,17 @@ pub(crate) fn resolver_consulta(
     for (j, join) in s.joins.iter_mut().enumerate() {
         if let Some(on) = &mut join.on {
             reescrever(on, &fontes[..j + 2])?;
+        }
+    }
+    for g in &mut s.group_by {
+        reescrever(g, &fontes[..total])?;
+    }
+    if let Some(h) = &mut s.having {
+        reescrever(h, &fontes[..total])?;
+    }
+    if let Some(Distinct::Em(exprs)) = &mut s.distinct {
+        for e in exprs {
+            reescrever(e, &fontes[..total])?;
         }
     }
 

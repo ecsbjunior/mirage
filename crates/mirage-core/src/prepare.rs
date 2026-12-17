@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::catalog::{Database, Table};
 use crate::error::{Error, Result, sqlstate};
-use crate::plan::{ConflictAction, Expr, SelectItem, Statement, for_each_expr_mut};
+use crate::plan::{ConflictAction, Distinct, Expr, SelectItem, Statement, for_each_expr_mut};
 use crate::session::Session;
 use crate::types::{DataType, Value};
 
@@ -59,6 +59,17 @@ pub fn prepare(
             }
             for o in &s.order_by {
                 inf.walk(&o.expr, table, None);
+            }
+            for g in &s.group_by {
+                inf.walk(g, table, None);
+            }
+            if let Some(h) = &s.having {
+                inf.walk(h, table, Some(DataType::Bool));
+            }
+            if let Some(Distinct::Em(exprs)) = &s.distinct {
+                for e in exprs {
+                    inf.walk(e, table, None);
+                }
             }
             for item in &s.projection {
                 if let SelectItem::Expr { expr, .. } = item {

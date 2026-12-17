@@ -418,5 +418,32 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       await assert.rejects(knex('ip').insert({ id: 4, nfe_id: 1, kind: 1 }), (err) => err.code === '23505');
       assert.equal(await knex('ip').count('* as n').first().then((r) => Number(r.n)), 3);
     });
+
+    test('group by com having e distinct pelo knex', async () => {
+      await knex.schema.createTable('kg', (t) => {
+        t.integer('id').primary();
+        t.text('cat');
+        t.integer('valor');
+      });
+      await knex('kg').insert([
+        { id: 1, cat: 'a', valor: 10 },
+        { id: 2, cat: 'a', valor: 20 },
+        { id: 3, cat: 'b', valor: 5 },
+        { id: 4, cat: 'b', valor: 7 },
+        { id: 5, cat: 'c', valor: 1 },
+      ]);
+      const grupos = await knex('kg')
+        .select('cat')
+        .sum({ total: 'valor' })
+        .groupBy('cat')
+        .having(knex.raw('count(*) > 1'))
+        .orderBy('cat');
+      assert.deepEqual(
+        grupos.map((r) => [r.cat, Number(r.total)]),
+        [['a', 30], ['b', 12]],
+      );
+      const cats = await knex('kg').distinct('cat').orderBy('cat');
+      assert.deepEqual(cats.map((r) => r.cat), ['a', 'b', 'c']);
+    });
   });
 }

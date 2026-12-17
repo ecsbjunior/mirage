@@ -1,0 +1,323 @@
+//! GROUP BY, HAVING, DISTINCT e DISTINCT ON.
+//!
+//! Numa consulta agrupada (ou agregada), cada expressão é avaliada por grupo: uma subexpressão
+//! igual a uma chave de GROUP BY vira o valor da chave, e um agregado vira o valor calculado
+//! sobre as linhas do grupo. Uma coluna solta fora dessas duas formas é erro `42803`. Essa
+//! checagem é estática, então vale também quando não há nenhuma linha.
+
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+
+use crate::catalog::Column;
+use crate::error::{Error, Result, sqlstate};
+use crate::exec::{aggregate, any_node, compare_keys, constant_count, eval, passes};
+use crate::index::IndexKey;
+use crate::plan::{ColumnMeta, Distinct, Expr, QueryResult, Select};
+use crate::types::Value;
+
+/// Um grupo: os valores das chaves de GROUP BY e as linhas que pertencem a ele.
+pub(crate) struct Grupo<'a> {
+    chave: Vec<Value>,
+    linhas: Vec<&'a Vec<Value>>,
+}
+
+/// Uma linha de saída antes do corte: a projeção, as chaves de ORDER BY e as de DISTINCT ON.
+type Item = (Vec<Value>, Vec<Value>, Vec<Value>);
+
+/// Consulta sem GROUP BY mas com agregado ou HAVING: uma linha de saída, sobre todas as linhas
+/// filtradas.
+pub(crate) fn concluir_agrupado(
+    select: &Select,
+    metas: Vec<ColumnMeta>,
+    exprs: Vec<Expr>,
+    cols: &[Column],
+    linhas: Vec<&Vec<Value>>,
+) -> Result<QueryResult> {
+    checar_distinct(select, &exprs)?;
+    verificar_todas(select, &exprs)?;
+
+    let grupos = agrupar(select, linhas, cols)?;
+    let grupos = match &select.having {
+        None => grupos,
+        Some(h) => {
+            verificar_agrupamento(h, &select.group_by)?;
+            let mut mantidos = Vec::new();
+            for g in grupos {
+                if passes(&avaliar_grupo(h, select, &g, cols)?) {
+                    mantidos.push(g);
+                }
+            }
+            mantidos
+        }
+    };
+    finalizar(select, metas, &exprs, grupos, |e, g| {
+        avaliar_grupo(e, select, g, cols)
+    })
+}
+
+/// Consulta sem agregação, com DISTINCT ou DISTINCT ON. Cada linha vira um contexto.
+pub(crate) fn concluir_linhas(
+    select: &Select,
+    metas: Vec<ColumnMeta>,
+    exprs: Vec<Expr>,
+    cols: &[Column],
+    linhas: Vec<&Vec<Value>>,
+) -> Result<QueryResult> {
+    checar_distinct(select, &exprs)?;
+    finalizar(select, metas, &exprs, linhas, |e, row| eval(e, row, cols))
+}
+
+/// Forma as linhas em grupos pelas chaves de GROUP BY, na ordem da primeira ocorrência. Sem
+/// GROUP BY há um grupo só, que existe mesmo sem linhas (é o que faz `count(*)` dar 0).
+fn agrupar<'a>(
+    select: &Select,
+    linhas: Vec<&'a Vec<Value>>,
+    cols: &[Column],
+) -> Result<Vec<Grupo<'a>>> {
+    if select.group_by.is_empty() {
+        return Ok(vec![Grupo {
+            chave: Vec::new(),
+            linhas,
+        }]);
+    }
+    // NULL é um grupo como qualquer outro valor: `IndexKey::stored` dá `None` só para NULL.
+    let mut indice: HashMap<Vec<Option<IndexKey>>, usize> = HashMap::new();
+    let mut grupos: Vec<Grupo<'a>> = Vec::new();
+    for linha in linhas {
+        let chave = select
+            .group_by
+            .iter()
+            .map(|g| eval(g, linha, cols))
+            .collect::<Result<Vec<Value>>>()?;
+        let id = chave_de(&chave);
+        match indice.get(&id) {
+            Some(&i) => grupos[i].linhas.push(linha),
+            None => {
+                indice.insert(id, grupos.len());
+                grupos.push(Grupo {
+                    chave,
+                    linhas: vec![linha],
+                });
+            }
+        }
+    }
+    Ok(grupos)
+}
+
+/// Avalia uma expressão para um grupo: troca as chaves e os agregados por valores e calcula.
+fn avaliar_grupo(e: &Expr, select: &Select, grupo: &Grupo, cols: &[Column]) -> Result<Value> {
+    let trocada = substituir(e, &select.group_by, grupo, cols)?;
+    eval(&trocada, &[], &[])
+}
+
+fn substituir(e: &Expr, chaves: &[Expr], grupo: &Grupo, cols: &[Column]) -> Result<Expr> {
+    if let Some(i) = chaves.iter().position(|k| k == e) {
+        return Ok(Expr::Literal(grupo.chave[i].clone()));
+    }
+    let r = |x: &Expr| substituir(x, chaves, grupo, cols);
+    Ok(match e {
+        Expr::Aggregate { func, arg } => {
+            Expr::Literal(aggregate(*func, arg.as_deref(), &grupo.linhas, cols)?)
+        }
+        Expr::Column(c) => return Err(coluna_fora_do_grupo(c)),
+        Expr::Literal(_) | Expr::Param(_) | Expr::Default | Expr::Function(_) => e.clone(),
+        Expr::Not(x) => Expr::Not(Box::new(r(x)?)),
+        Expr::And(a, b) => Expr::And(Box::new(r(a)?), Box::new(r(b)?)),
+        Expr::Or(a, b) => Expr::Or(Box::new(r(a)?), Box::new(r(b)?)),
+        Expr::Compare { op, left, right } => Expr::Compare {
+            op: *op,
+            left: Box::new(r(left)?),
+            right: Box::new(r(right)?),
+        },
+        Expr::IsNull { expr, negated } => Expr::IsNull {
+            expr: Box::new(r(expr)?),
+            negated: *negated,
+        },
+        Expr::Like {
+            expr,
+            pattern,
+            negated,
+            insensitive,
+        } => Expr::Like {
+            expr: Box::new(r(expr)?),
+            pattern: Box::new(r(pattern)?),
+            negated: *negated,
+            insensitive: *insensitive,
+        },
+        Expr::Coalesce(xs) => Expr::Coalesce(xs.iter().map(&r).collect::<Result<Vec<_>>>()?),
+        Expr::Arith { op, left, right } => Expr::Arith {
+            op: *op,
+            left: Box::new(r(left)?),
+            right: Box::new(r(right)?),
+        },
+    })
+}
+
+/// Checagem estática: toda coluna fora de agregado precisa aparecer como chave de GROUP BY.
+fn verificar_agrupamento(e: &Expr, chaves: &[Expr]) -> Result<()> {
+    if chaves.contains(e) {
+        return Ok(());
+    }
+    let v = |x: &Expr| verificar_agrupamento(x, chaves);
+    match e {
+        Expr::Column(c) => Err(coluna_fora_do_grupo(c)),
+        Expr::Aggregate { arg: Some(a), .. }
+            if any_node(a, &|x| matches!(x, Expr::Aggregate { .. })) =>
+        {
+            Err(Error::new(
+                sqlstate::GROUPING_ERROR,
+                "aggregate function calls cannot be nested",
+            ))
+        }
+        Expr::Aggregate { .. } | Expr::Literal(_) | Expr::Param(_) | Expr::Default => Ok(()),
+        Expr::Function(_) => Ok(()),
+        Expr::Not(x) | Expr::IsNull { expr: x, .. } => v(x),
+        Expr::And(a, b)
+        | Expr::Or(a, b)
+        | Expr::Compare {
+            left: a, right: b, ..
+        }
+        | Expr::Arith {
+            left: a, right: b, ..
+        } => {
+            v(a)?;
+            v(b)
+        }
+        Expr::Like { expr, pattern, .. } => {
+            v(expr)?;
+            v(pattern)
+        }
+        Expr::Coalesce(xs) => xs.iter().try_for_each(v),
+    }
+}
+
+/// Confere a projeção, ORDER BY e DISTINCT ON contra as chaves de GROUP BY.
+fn verificar_todas(select: &Select, exprs: &[Expr]) -> Result<()> {
+    for e in exprs {
+        verificar_agrupamento(e, &select.group_by)?;
+    }
+    for o in &select.order_by {
+        verificar_agrupamento(&o.expr, &select.group_by)?;
+    }
+    if let Some(Distinct::Em(es)) = &select.distinct {
+        for e in es {
+            verificar_agrupamento(e, &select.group_by)?;
+        }
+    }
+    Ok(())
+}
+
+/// Regras de DISTINCT do Postgres, conferidas antes de avaliar nada.
+fn checar_distinct(select: &Select, exprs: &[Expr]) -> Result<()> {
+    match &select.distinct {
+        None => Ok(()),
+        Some(Distinct::Todos) => {
+            if select.order_by.iter().any(|o| !exprs.contains(&o.expr)) {
+                return Err(Error::new(
+                    sqlstate::INVALID_COLUMN_REFERENCE,
+                    "for SELECT DISTINCT, ORDER BY expressions must appear in select list",
+                ));
+            }
+            Ok(())
+        }
+        Some(Distinct::Em(es)) => {
+            // Como no Postgres, as expressões de DISTINCT ON têm de estar no início do ORDER BY.
+            let inicio = select.order_by.len() >= es.len()
+                && es
+                    .iter()
+                    .all(|e| select.order_by[..es.len()].iter().any(|o| o.expr == *e));
+            if !select.order_by.is_empty() && !inicio {
+                return Err(Error::new(
+                    sqlstate::INVALID_COLUMN_REFERENCE,
+                    "SELECT DISTINCT ON expressions must match initial ORDER BY expressions",
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Monta as linhas de saída de cada contexto (linha ou grupo), ordena, remove repetidos e aplica
+/// OFFSET e LIMIT. Igual para consultas agrupadas e não agrupadas.
+fn finalizar<C>(
+    select: &Select,
+    metas: Vec<ColumnMeta>,
+    exprs: &[Expr],
+    contextos: Vec<C>,
+    avaliar: impl Fn(&Expr, &C) -> Result<Value>,
+) -> Result<QueryResult> {
+    let mut itens: Vec<Item> = Vec::with_capacity(contextos.len());
+    for c in &contextos {
+        let saida = exprs
+            .iter()
+            .map(|e| avaliar(e, c))
+            .collect::<Result<Vec<_>>>()?;
+        let ordem = select
+            .order_by
+            .iter()
+            .map(|o| avaliar(&o.expr, c))
+            .collect::<Result<Vec<_>>>()?;
+        let distinto = match &select.distinct {
+            Some(Distinct::Em(es)) => es
+                .iter()
+                .map(|e| avaliar(e, c))
+                .collect::<Result<Vec<_>>>()?,
+            _ => Vec::new(),
+        };
+        itens.push((saida, ordem, distinto));
+    }
+
+    // A ordenação é estável: empates mantêm a ordem de entrada.
+    if !select.order_by.is_empty() {
+        let mut failure = None;
+        itens.sort_by(|a, b| {
+            let ord: Ordering = compare_keys(&a.1, &b.1, &select.order_by, &mut failure);
+            ord
+        });
+        if let Some(err) = failure {
+            return Err(err);
+        }
+    }
+
+    // DISTINCT remove as repetidas e fica com a primeira de cada chave.
+    match &select.distinct {
+        None => {}
+        Some(Distinct::Todos) => {
+            let mut vistos = HashSet::new();
+            itens.retain(|it| vistos.insert(chave_de(&it.0)));
+        }
+        Some(Distinct::Em(_)) => {
+            let mut vistos = HashSet::new();
+            itens.retain(|it| vistos.insert(chave_de(&it.2)));
+        }
+    }
+
+    let offset = constant_count(select.offset.as_ref(), "2201X", "OFFSET")?.unwrap_or(0);
+    let limit = constant_count(select.limit.as_ref(), "2201W", "LIMIT")?.unwrap_or(usize::MAX);
+    let rows: Vec<Vec<Value>> = itens
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|it| it.0)
+        .collect();
+    let n = rows.len();
+    Ok(QueryResult {
+        columns: metas,
+        rows,
+        command_tag: format!("SELECT {n}"),
+    })
+}
+
+/// Chave de igualdade para DISTINCT e GROUP BY: NULL é igual a NULL, como nesses dois casos.
+fn chave_de(valores: &[Value]) -> Vec<Option<IndexKey>> {
+    valores.iter().map(IndexKey::stored).collect()
+}
+
+fn coluna_fora_do_grupo(nome: &str) -> Error {
+    Error::new(
+        sqlstate::GROUPING_ERROR,
+        format!(
+            "column \"{nome}\" must appear in the GROUP BY clause or be used in an aggregate function"
+        ),
+    )
+}

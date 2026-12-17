@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod datetime;
 pub mod error;
 pub mod exec;
+mod group;
 pub mod index;
 mod join;
 pub mod jsonb;

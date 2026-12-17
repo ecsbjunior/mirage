@@ -32,6 +32,9 @@ mod params {
         Statement::Select(Select {
             from_alias: None,
             joins: Vec::new(),
+            group_by: Vec::new(),
+            having: None,
+            distinct: None,
             from: Some(TableName::unqualified("t")),
             projection,
             filter,
@@ -81,6 +84,9 @@ mod params {
         let stmt = Statement::Select(Select {
             from_alias: None,
             joins: Vec::new(),
+            group_by: Vec::new(),
+            having: None,
+            distinct: None,
             from: Some(TableName::unqualified("t")),
             projection: vec![SelectItem::Wildcard],
             filter: None,
@@ -283,6 +289,9 @@ mod params {
         let stmt = Statement::Select(Select {
             from_alias: None,
             joins: Vec::new(),
+            group_by: Vec::new(),
+            having: None,
+            distinct: None,
             from: Some(TableName::unqualified("pk_t")),
             projection: vec![SelectItem::Wildcard],
             filter: Some(Expr::Compare {

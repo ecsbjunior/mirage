@@ -116,6 +116,13 @@ pub enum SelectItem {
     },
 }
 
+/// `SELECT DISTINCT` (`Todos`) ou `DISTINCT ON (expr, ...)` (`Em`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Distinct {
+    Todos,
+    Em(Vec<Expr>),
+}
+
 /// Tipo de junção. `CROSS JOIN` é `Inner` sem `on`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinKind {
@@ -145,6 +152,12 @@ pub struct Select {
     pub from_alias: Option<String>,
     /// Tabelas juntadas depois do FROM, em ordem. Vazio em consulta de tabela única.
     pub joins: Vec<Join>,
+    /// Expressões do GROUP BY. Vazio quando não há agrupamento.
+    pub group_by: Vec<Expr>,
+    /// Condição do HAVING, avaliada por grupo.
+    pub having: Option<Expr>,
+    /// `DISTINCT` ou `DISTINCT ON (...)`.
+    pub distinct: Option<Distinct>,
     pub projection: Vec<SelectItem>,
     pub filter: Option<Expr>,
     pub order_by: Vec<OrderBy>,
@@ -320,6 +333,17 @@ pub(crate) fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Exp
             }
             for join in &mut s.joins {
                 if let Some(e) = &mut join.on {
+                    f(e);
+                }
+            }
+            for g in &mut s.group_by {
+                f(g);
+            }
+            if let Some(e) = &mut s.having {
+                f(e);
+            }
+            if let Some(Distinct::Em(exprs)) = &mut s.distinct {
+                for e in exprs {
                     f(e);
                 }
             }

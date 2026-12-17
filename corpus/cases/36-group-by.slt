@@ -1,0 +1,97 @@
+# GROUP BY, HAVING, DISTINCT e DISTINCT ON. Conferido contra o PostgreSQL 17.
+# limpar: gv
+
+statement ok
+CREATE TABLE gv (id int4 PRIMARY KEY, cat text, loja int4, valor int4);
+
+statement ok
+INSERT INTO gv VALUES (1, 'a', 1, 10), (2, 'a', 1, 20), (3, 'b', 1, 5), (4, 'b', 2, 7), (5, NULL, 2, 1), (6, NULL, 2, 2), (7, 'c', NULL, 4);
+
+query TI
+SELECT cat, sum(valor) FROM gv GROUP BY cat ORDER BY cat
+----
+a	30
+b	12
+c	4
+NULL	3
+
+query II
+SELECT loja, count(*) FROM gv GROUP BY loja ORDER BY loja
+----
+1	3
+2	3
+NULL	1
+
+query TI
+SELECT cat, sum(valor) + 1 FROM gv WHERE valor > 1 GROUP BY cat HAVING count(*) > 1 ORDER BY cat
+----
+a	31
+b	13
+
+query TI
+SELECT cat, max(valor) FROM gv GROUP BY cat HAVING sum(valor) >= 20 ORDER BY cat
+----
+a	20
+
+query I
+SELECT count(*) FROM gv WHERE valor > 100 GROUP BY cat
+----
+
+query I
+SELECT count(*) FROM gv WHERE valor > 100
+----
+0
+
+query T
+SELECT DISTINCT cat FROM gv ORDER BY cat
+----
+a
+b
+c
+NULL
+
+query T
+SELECT DISTINCT loja FROM gv WHERE loja IS NOT NULL ORDER BY loja DESC
+----
+2
+1
+
+query II
+SELECT DISTINCT ON (loja) loja, valor FROM gv WHERE loja IS NOT NULL ORDER BY loja, valor DESC
+----
+1	20
+2	7
+
+query I
+SELECT DISTINCT valor FROM gv ORDER BY valor LIMIT 3 OFFSET 1
+----
+2
+4
+5
+
+statement error 42803
+SELECT cat, valor FROM gv GROUP BY cat
+
+statement error 42803
+SELECT cat FROM gv GROUP BY loja
+
+statement error 42803
+SELECT cat, count(*) FROM gv GROUP BY cat HAVING valor > 1
+
+statement error 42803
+SELECT sum(count(*)) FROM gv
+
+statement error 42803
+SELECT cat FROM gv GROUP BY cat, valor HAVING sum(valor) > 1 AND id > 0
+
+statement error 42804
+SELECT cat FROM gv GROUP BY cat HAVING cat
+
+statement error 42803
+SELECT count(*) FROM gv GROUP BY sum(valor)
+
+statement error 42P10
+SELECT DISTINCT cat FROM gv ORDER BY valor
+
+statement error 42P10
+SELECT DISTINCT ON (loja) loja, valor FROM gv ORDER BY valor, loja

@@ -3,8 +3,8 @@
 use mirage_core::catalog::{Column, ColumnDefault, TableName};
 use mirage_core::error::sqlstate;
 use mirage_core::plan::{
-    Acao, AggFunc, AlterOp, ArithOp, ConflictAction, Expr, ForeignKeySpec, Join, JoinKind,
-    OnConflict, OrderBy, Select, SelectItem, Statement, UniqueSpec,
+    Acao, AggFunc, AlterOp, ArithOp, ConflictAction, Distinct, Expr, ForeignKeySpec, Join,
+    JoinKind, OnConflict, OrderBy, Select, SelectItem, Statement, UniqueSpec,
 };
 use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
 use sqlparser::ast::{
@@ -646,17 +646,23 @@ fn translate_select(s: ast::Select) -> Result<Select> {
     let GroupByExpr::Expressions(groups, modifiers) = &s.group_by else {
         return unsupported("GROUP BY ALL");
     };
-    if !groups.is_empty()
-        || !modifiers.is_empty()
-        || s.having.is_some()
+    if !modifiers.is_empty()
         || s.qualify.is_some()
-        || s.distinct.is_some()
         || s.into.is_some()
         || !s.lateral_views.is_empty()
         || !s.named_window.is_empty()
     {
-        return unsupported("GROUP BY, HAVING, DISTINCT, INTO ou window em SELECT");
+        return unsupported("GROUP BY com ROLLUP, CUBE ou GROUPING SETS, INTO ou window em SELECT");
     }
+    let group_by = groups.iter().map(expr).collect::<Result<Vec<_>>>()?;
+    let having = s.having.as_ref().map(expr).transpose()?;
+    let distinct = match &s.distinct {
+        None | Some(ast::Distinct::All) => None,
+        Some(ast::Distinct::Distinct) => Some(Distinct::Todos),
+        Some(ast::Distinct::On(exprs)) => Some(Distinct::Em(
+            exprs.iter().map(expr).collect::<Result<Vec<_>>>()?,
+        )),
+    };
 
     let (from, from_alias, joins) = match s.from.as_slice() {
         [] => (None, None, Vec::new()),
@@ -680,6 +686,9 @@ fn translate_select(s: ast::Select) -> Result<Select> {
         from,
         from_alias,
         joins,
+        group_by,
+        having,
+        distinct,
         projection,
         filter,
         order_by: Vec::new(),
