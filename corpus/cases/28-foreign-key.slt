@@ -1,6 +1,6 @@
 # Chave estrangeira: inserção, NO ACTION, CASCADE em cadeia, SET NULL, auto-referência,
 # DROP com dependentes e erros de definição.
-# limpar: fk_pai, fk_filho, fk_cascata, fk_neto, fk_p2, fk_s, fk_arvore
+# clean: fk_pai, fk_filho, fk_cascata, fk_neto, fk_p2, fk_s, fk_arvore
 
 statement ok
 CREATE TABLE fk_pai (id int4 PRIMARY KEY, nome text UNIQUE);

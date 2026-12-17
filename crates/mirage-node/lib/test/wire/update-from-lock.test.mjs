@@ -5,18 +5,18 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { Mirage } from '../../index.js';
 
-const banco = new Mirage();
-const servidor = await banco.listen({ port: 0 });
-after(() => servidor.close());
+const mirageDb = new Mirage();
+const server = await mirageDb.listen({ port: 0 });
+after(() => server.close());
 
-function cliente() {
-  return new pg.Client({ host: '127.0.0.1', port: servidor.port, user: 'teste', database: 'mirage' });
+function makeClient() {
+  return new pg.Client({ host: '127.0.0.1', port: server.port, user: 'teste', database: 'mirage' });
 }
 
 const EMPRESA = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
 
 test('UPDATE ... FROM com $n::uuid, $n::timestamptz e $n::bigint pelo protocolo', async () => {
-  const c = cliente();
+  const c = makeClient();
   await c.connect();
   try {
     await c.query('create table uw1 (id int4 primary key, empresa uuid, qtd int8, movido timestamptz)');
@@ -36,8 +36,8 @@ test('UPDATE ... FROM com $n::uuid, $n::timestamptz e $n::bigint pelo protocolo'
 });
 
 test('FOR UPDATE com duas transações concorrentes: a que comita depois da outra falha com 40001', async () => {
-  const a = cliente();
-  const b = cliente();
+  const a = makeClient();
+  const b = makeClient();
   await a.connect();
   await b.connect();
   try {

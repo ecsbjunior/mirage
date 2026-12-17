@@ -53,7 +53,7 @@ mod params {
     }
 
     #[test]
-    fn params_insert_infere_pelas_colunas_alvo() {
+    fn params_insert_infers_from_target_columns() {
         let (db, s) = setup();
         let stmt = Statement::Insert {
             table: TableName::unqualified("t"),
@@ -66,7 +66,7 @@ mod params {
     }
 
     #[test]
-    fn params_where_com_coluna_bool() {
+    fn params_where_with_bool_column() {
         let (db, s) = setup();
         let stmt = select(
             Some(Expr::Compare {
@@ -83,7 +83,7 @@ mod params {
     }
 
     #[test]
-    fn params_limit_e_int8() {
+    fn params_limit_and_int8() {
         let (db, s) = setup();
         let stmt = Statement::Select(
             Select {
@@ -109,7 +109,7 @@ mod params {
     }
 
     #[test]
-    fn params_select_sem_contexto_e_text() {
+    fn params_select_without_context_is_text() {
         let (db, s) = setup();
         let stmt = select(
             None,
@@ -125,7 +125,7 @@ mod params {
     }
 
     #[test]
-    fn params_tipo_declarado_vence_a_inferencia() {
+    fn params_declared_type_beats_inference() {
         let (db, s) = setup();
         let stmt = select(
             Some(Expr::Compare {
@@ -156,7 +156,7 @@ mod params {
     }
 
     #[test]
-    fn params_tipos_conflitantes_geram_42p08() {
+    fn conflicting_param_types_raise_42p08() {
         let (db, s) = setup();
         // $1 comparado com int4 e com text.
         let stmt = select(
@@ -178,7 +178,7 @@ mod params {
     }
 
     #[test]
-    fn values_texto_invalido_gera_22p02_e_fora_de_faixa_22003() {
+    fn values_invalid_text_raises_22p02_and_out_of_range_22003() {
         assert_eq!(
             Value::from_text(DataType::Int4, "x").unwrap_err().code(),
             "22P02"
@@ -196,7 +196,7 @@ mod params {
     }
 
     #[test]
-    fn describe_devolve_colunas_sem_varrer_linhas() {
+    fn describe_returns_columns_without_scanning_rows() {
         let (db, s) = setup();
         let stmt = select(
             None,
@@ -212,8 +212,8 @@ mod params {
             ],
         );
         let cols = describe(&db, &s, &stmt).unwrap();
-        let tipos: Vec<DataType> = cols.iter().map(|c| c.ty).collect();
-        assert_eq!(tipos, vec![DataType::Int4, DataType::Text]);
+        let types: Vec<DataType> = cols.iter().map(|c| c.ty).collect();
+        assert_eq!(types, vec![DataType::Int4, DataType::Text]);
         assert!(
             describe(&db, &s, &Statement::SetSearchPath(vec![]))
                 .unwrap()
@@ -222,7 +222,7 @@ mod params {
     }
 
     #[test]
-    fn bind_troca_parametros_por_valores() {
+    fn bind_replaces_params_with_values() {
         let (mut db, mut s) = setup();
         execute(
             &mut db,
@@ -254,7 +254,7 @@ mod params {
     }
 
     #[test]
-    fn id_igual_a_parametro_usa_a_chave_primaria() {
+    fn id_equal_to_param_uses_primary_key() {
         let mut db = Database::new();
         let mut s = Session::new();
         execute(
@@ -275,7 +275,7 @@ mod params {
             },
         )
         .unwrap();
-        let linhas = (1..=3)
+        let rows = (1..=3)
             .map(|i| {
                 vec![
                     mirage_core::Expr::Literal(Value::Int4(i)),
@@ -289,7 +289,7 @@ mod params {
             Statement::Insert {
                 table: TableName::unqualified("pk_t"),
                 columns: None,
-                rows: linhas,
+                rows,
                 on_conflict: None,
             },
         )
@@ -325,7 +325,7 @@ mod params {
     }
 
     #[test]
-    fn bind_quantidade_errada_gera_08p01() {
+    fn bind_wrong_count_raises_08p01() {
         let (db, s) = setup();
         let stmt = select(
             None,

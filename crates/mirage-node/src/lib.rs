@@ -235,8 +235,8 @@ fn param_value(v: &serde_json::Value) -> mirage_core::Result<Value> {
 /// viram `null`), `bool` como booleano e `NULL` como `null`. Colunas com o mesmo nome: o
 /// último valor vence, como no `JSON.parse` e no objeto que o `query` monta.
 fn to_json_text(result: &QueryResult, oids: bool) -> String {
-    let celulas: usize = result.rows.iter().map(|r| r.len()).sum();
-    let mut out = String::with_capacity(64 + celulas * 24);
+    let cells: usize = result.rows.iter().map(|r| r.len()).sum();
+    let mut out = String::with_capacity(64 + cells * 24);
     out.push_str("{\"rows\":[");
     for (i, row) in result.rows.iter().enumerate() {
         if i > 0 {
@@ -277,10 +277,10 @@ fn to_json_text(result: &QueryResult, oids: bool) -> String {
 /// Linhas afetadas, como o `pg` conta: num INSERT, UPDATE ou DELETE, é o número da tag
 /// (`INSERT 0 2` tem 2); nos demais comandos, são as linhas devolvidas.
 fn row_count(result: &QueryResult) -> usize {
-    let mut palavras = result.command_tag.split_whitespace();
-    match palavras.next() {
+    let mut words = result.command_tag.split_whitespace();
+    match words.next() {
         Some("INSERT" | "UPDATE" | "DELETE") => {
-            palavras.last().and_then(|n| n.parse().ok()).unwrap_or(0)
+            words.last().and_then(|n| n.parse().ok()).unwrap_or(0)
         }
         _ => result.rows.len(),
     }

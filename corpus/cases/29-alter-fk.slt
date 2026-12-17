@@ -1,6 +1,6 @@
 # ALTER TABLE ADD COLUMN com REFERENCES e UNIQUE, auto-referência em uma linha e tipos
 # diferentes na chave. Conferido contra o PostgreSQL 17.
-# limpar: af_pai, af_filho, af_self, af_i8, af_i4, af_u
+# clean: af_pai, af_filho, af_self, af_i8, af_i4, af_u
 
 statement ok
 CREATE TABLE af_pai (id int4 PRIMARY KEY);

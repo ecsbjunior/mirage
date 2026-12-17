@@ -4,7 +4,7 @@
 
 pub mod catalog;
 pub mod datetime;
-mod derivada;
+mod derived;
 pub mod error;
 pub mod exec;
 mod group;

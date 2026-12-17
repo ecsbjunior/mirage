@@ -26,9 +26,9 @@ pub enum Probe {
     /// Buscar esta chave no índice.
     Key(IndexKey),
     /// Nenhuma linha pode casar (o valor é NULL, e `NULL = x` nunca é verdadeiro).
-    Nenhuma,
+    NoRow,
     /// O índice não serve para esta comparação: usar a varredura.
-    Varrer,
+    Scan,
 }
 
 impl IndexKey {
@@ -46,14 +46,14 @@ impl IndexKey {
             // Datas são guardadas como o inteiro de microssegundos.
             Value::Timestamp(us) | Value::TimestampTz(us) => Some(IndexKey::Int(*us)),
             Value::Float8(f) => {
-                let canonico = if *f == 0.0 {
+                let canonical = if *f == 0.0 {
                     0.0
                 } else if f.is_nan() {
                     f64::NAN
                 } else {
                     *f
                 };
-                Some(IndexKey::Float(canonico.to_bits()))
+                Some(IndexKey::Float(canonical.to_bits()))
             }
         }
     }
@@ -65,7 +65,7 @@ impl IndexKey {
     /// `sql_cmp` separa `-0.0` de `0.0`, e o índice não pode responder de outro jeito.
     pub fn probe(v: &Value, col_ty: DataType) -> Probe {
         if v.is_null() {
-            return Probe::Nenhuma;
+            return Probe::NoRow;
         }
         match (v, col_ty) {
             (Value::Int4(n), DataType::Int2 | DataType::Int4 | DataType::Int8) => {
@@ -83,7 +83,7 @@ impl IndexKey {
                 Value::Timestamp(us) | Value::TimestampTz(us),
                 DataType::Timestamp | DataType::TimestampTz,
             ) => Probe::Key(IndexKey::Int(*us)),
-            _ => Probe::Varrer,
+            _ => Probe::Scan,
         }
     }
 }
@@ -137,7 +137,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn int4_e_int8_com_o_mesmo_valor_viram_a_mesma_chave() {
+    fn int4_and_int8_with_same_value_become_same_key() {
         assert_eq!(
             IndexKey::stored(&Value::Int4(1)),
             IndexKey::stored(&Value::Int8(1))
@@ -145,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_e_menos_zero_viram_a_mesma_chave() {
+    fn zero_and_negative_zero_become_same_key() {
         assert_eq!(
             IndexKey::stored(&Value::Float8(0.0)),
             IndexKey::stored(&Value::Float8(-0.0))
@@ -153,19 +153,19 @@ mod tests {
     }
 
     #[test]
-    fn nan_e_canonico() {
+    fn nan_is_canonical() {
         let a = IndexKey::stored(&Value::Float8(f64::NAN));
         let b = IndexKey::stored(&Value::Float8(-f64::NAN));
         assert_eq!(a, b);
     }
 
     #[test]
-    fn null_nao_tem_chave() {
+    fn null_has_no_key() {
         assert_eq!(IndexKey::stored(&Value::Null), None);
     }
 
     #[test]
-    fn probe_inteiro_fora_do_intervalo_da_coluna_nao_da_erro() {
+    fn probe_integer_out_of_column_range_does_not_error() {
         assert_eq!(
             IndexKey::probe(&Value::Int8(9_999_999_999), DataType::Int4),
             Probe::Key(IndexKey::Int(9_999_999_999))
@@ -173,30 +173,27 @@ mod tests {
     }
 
     #[test]
-    fn probe_de_float_contra_coluna_inteira_varre() {
+    fn probe_float_against_integer_column_scans() {
         assert_eq!(
             IndexKey::probe(&Value::Float8(1.5), DataType::Int4),
-            Probe::Varrer
+            Probe::Scan
         );
     }
 
     #[test]
-    fn probe_de_null_nao_casa_com_nada() {
-        assert_eq!(
-            IndexKey::probe(&Value::Null, DataType::Int4),
-            Probe::Nenhuma
-        );
+    fn probe_null_matches_nothing() {
+        assert_eq!(IndexKey::probe(&Value::Null, DataType::Int4), Probe::NoRow);
     }
 
     #[test]
-    fn coluna_float_sempre_varre() {
+    fn float_column_always_scans() {
         assert_eq!(
             IndexKey::probe(&Value::Float8(1.0), DataType::Float8),
-            Probe::Varrer
+            Probe::Scan
         );
         assert_eq!(
             IndexKey::probe(&Value::Int4(1), DataType::Float8),
-            Probe::Varrer
+            Probe::Scan
         );
     }
 }

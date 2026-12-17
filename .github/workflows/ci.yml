@@ -80,7 +80,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p mirage-sql --test fidelidade
+      - run: cargo test -p mirage-sql --test fidelity
 
   knex-latest:
     # Informativo: roda o caminho do knex contra a última 3.x e não bloqueia o merge.

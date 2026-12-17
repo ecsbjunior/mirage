@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{Error, Result, sqlstate};
 use crate::index::{IndexKey, PkIndex};
-use crate::plan::{Acao, AlterOp, Expr, ForeignKeySpec, UniqueSpec};
+use crate::plan::{AlterOp, Expr, FkAction, ForeignKeySpec, UniqueSpec};
 use crate::types::{DataType, Value};
 
 /// Nome de tabela, opcionalmente qualificado por schema. Já normalizado pelo chamador.
@@ -70,21 +70,21 @@ impl Column {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColumnDefault {
     /// Constante, já convertida para o tipo da coluna.
-    Valor(Value),
+    Literal(Value),
     /// `now()` ou `CURRENT_TIMESTAMP`: o instante do comando.
     Agora,
 }
 
 /// Valor de `DEFAULT now()` numa coluna do tipo `ty`. Só colunas de data aceitam.
-pub(crate) fn agora_para(ty: DataType, instante: i64) -> Result<Value> {
+pub(crate) fn now_for(ty: DataType, instant: i64) -> Result<Value> {
     match ty {
-        DataType::Timestamp => Ok(Value::Timestamp(instante)),
-        DataType::TimestampTz => Ok(Value::TimestampTz(instante)),
-        outro => Err(Error::new(
+        DataType::Timestamp => Ok(Value::Timestamp(instant)),
+        DataType::TimestampTz => Ok(Value::TimestampTz(instant)),
+        other => Err(Error::new(
             sqlstate::DATATYPE_MISMATCH,
             format!(
                 "column is of type {} but default expression is of type timestamp with time zone",
-                outro.name()
+                other.name()
             ),
         )),
     }
@@ -101,12 +101,12 @@ pub struct Table {
     /// Índices secundários, incluindo os que impõem UNIQUE.
     indexes: Vec<Index>,
     /// Chaves estrangeiras desta tabela (ela é a filha).
-    fks: Vec<ChaveEstrangeira>,
+    fks: Vec<ForeignKey>,
 }
 
 /// Depois de tirar a coluna `idx` da tabela pai, as posições da pai que vêm depois se deslocam.
-fn remapear_pai(fk: &mut ChaveEstrangeira, idx: usize) {
-    for c in &mut fk.colunas_pai {
+fn remap_parent(fk: &mut ForeignKey, idx: usize) {
+    for c in &mut fk.parent_columns {
         if *c > idx {
             *c -= 1;
         }
@@ -116,109 +116,109 @@ fn remapear_pai(fk: &mut ChaveEstrangeira, idx: usize) {
 /// Chave estrangeira guardada na tabela filha. As colunas são posições; a tabela pai é
 /// guardada por nome, porque o catálogo não tem renomeação.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChaveEstrangeira {
-    pub nome: String,
-    pub colunas: Vec<usize>,
-    pub pai_schema: String,
-    pub pai_tabela: String,
+pub struct ForeignKey {
+    pub name: String,
+    pub columns: Vec<usize>,
+    pub parent_schema: String,
+    pub parent_table: String,
     /// Colunas da tabela pai, na mesma ordem de `colunas`.
-    pub colunas_pai: Vec<usize>,
-    pub ao_apagar: Acao,
+    pub parent_columns: Vec<usize>,
+    pub on_delete: FkAction,
 }
 
-fn mesmas_colunas(a: &[usize], b: &[usize]) -> bool {
+fn same_columns(a: &[usize], b: &[usize]) -> bool {
     a.len() == b.len() && a.iter().all(|x| b.contains(x))
 }
 
 /// Confere uma chave estrangeira pedida contra a tabela filha e a pai, e monta a chave.
-fn validar_fk(
-    filha: &Table,
+fn validate_fk(
+    child: &Table,
     spec: &ForeignKeySpec,
-    pai: &Table,
-    pai_schema: &str,
-    pai_tabela: &str,
-) -> Result<ChaveEstrangeira> {
-    let nome = spec
+    parent: &Table,
+    parent_schema: &str,
+    parent_table: &str,
+) -> Result<ForeignKey> {
+    let name = spec
         .name
         .clone()
-        .unwrap_or_else(|| format!("{}_{}_fkey", filha.name, spec.columns.join("_")));
-    let inexistente = |n: &str| {
+        .unwrap_or_else(|| format!("{}_{}_fkey", child.name, spec.columns.join("_")));
+    let missing = |n: &str| {
         Error::new(
             sqlstate::UNDEFINED_COLUMN,
             format!(
-                "column \"{n}\" referenced in foreign key constraint \"{nome}\" does not exist"
+                "column \"{n}\" referenced in foreign key constraint \"{name}\" does not exist"
             ),
         )
     };
-    let colunas = spec
+    let columns = spec
         .columns
         .iter()
-        .map(|n| filha.column_index(n).ok_or_else(|| inexistente(n)))
+        .map(|n| child.column_index(n).ok_or_else(|| missing(n)))
         .collect::<Result<Vec<_>>>()?;
-    let nomes_pai: Vec<String> = match &spec.ref_columns {
+    let parent_names: Vec<String> = match &spec.ref_columns {
         Some(c) => c.clone(),
-        None => match pai.pk_column() {
-            Some(p) => vec![pai.columns[p].name.clone()],
+        None => match parent.pk_column() {
+            Some(p) => vec![parent.columns[p].name.clone()],
             None => {
                 return Err(Error::new(
                     sqlstate::INVALID_FOREIGN_KEY,
-                    format!("there is no primary key for referenced table \"{pai_tabela}\""),
+                    format!("there is no primary key for referenced table \"{parent_table}\""),
                 ));
             }
         },
     };
-    let colunas_pai = nomes_pai
+    let parent_columns = parent_names
         .iter()
-        .map(|n| pai.column_index(n).ok_or_else(|| inexistente(n)))
+        .map(|n| parent.column_index(n).ok_or_else(|| missing(n)))
         .collect::<Result<Vec<_>>>()?;
-    if colunas.len() != colunas_pai.len() {
+    if columns.len() != parent_columns.len() {
         return Err(Error::new(
             sqlstate::INVALID_FOREIGN_KEY,
             "number of referencing and referenced columns for foreign key disagree",
         ));
     }
-    for (c, p) in colunas.iter().zip(&colunas_pai) {
-        if !crate::prepare::compatible(filha.columns[*c].ty, pai.columns[*p].ty) {
+    for (c, p) in columns.iter().zip(&parent_columns) {
+        if !crate::prepare::compatible(child.columns[*c].ty, parent.columns[*p].ty) {
             return Err(Error::new(
                 sqlstate::DATATYPE_MISMATCH,
-                format!("foreign key constraint \"{nome}\" cannot be implemented"),
+                format!("foreign key constraint \"{name}\" cannot be implemented"),
             ));
         }
     }
-    if !pai.tem_unicidade(&colunas_pai) {
+    if !parent.has_unique(&parent_columns) {
         return Err(Error::new(
             sqlstate::INVALID_FOREIGN_KEY,
             format!(
-                "there is no unique constraint matching given keys for referenced table \"{pai_tabela}\""
+                "there is no unique constraint matching given keys for referenced table \"{parent_table}\""
             ),
         ));
     }
-    Ok(ChaveEstrangeira {
-        nome,
-        colunas,
-        pai_schema: pai_schema.to_owned(),
-        pai_tabela: pai_tabela.to_owned(),
-        colunas_pai,
-        ao_apagar: spec.on_delete,
+    Ok(ForeignKey {
+        name,
+        columns,
+        parent_schema: parent_schema.to_owned(),
+        parent_table: parent_table.to_owned(),
+        parent_columns,
+        on_delete: spec.on_delete,
     })
 }
 
 /// Cada linha da filha com valores não nulos na chave tem de achar a linha no pai.
-fn verificar_linhas(filha: &Table, fk: &ChaveEstrangeira, pai: &Table) -> Result<()> {
-    for row in filha.rows() {
-        let valores: Vec<Value> = fk.colunas.iter().map(|&c| row[c].clone()).collect();
-        if valores.iter().any(Value::is_null) {
+fn check_rows(child: &Table, fk: &ForeignKey, parent: &Table) -> Result<()> {
+    for row in child.rows() {
+        let values: Vec<Value> = fk.columns.iter().map(|&c| row[c].clone()).collect();
+        if values.iter().any(Value::is_null) {
             continue;
         }
-        if !pai.contem(&fk.colunas_pai, &valores) {
-            return Err(violacao_insercao(&filha.name, &fk.nome));
+        if !parent.has_value(&fk.parent_columns, &values) {
+            return Err(violation_insert(&child.name, &fk.name));
         }
     }
     Ok(())
 }
 
 /// Igualdade de chave entre valores de tipos inteiros diferentes (int4 aponta para int8).
-pub(crate) fn mesma_chave(a: &Value, b: &Value) -> bool {
+pub(crate) fn same_key(a: &Value, b: &Value) -> bool {
     match (IndexKey::stored(a), IndexKey::stored(b)) {
         (Some(x), Some(y)) => x == y,
         _ => false,
@@ -226,20 +226,20 @@ pub(crate) fn mesma_chave(a: &Value, b: &Value) -> bool {
 }
 
 /// Violação do lado do pai: DELETE ou UPDATE de chave que a filha ainda referencia.
-pub(crate) fn violacao_restricao(pai: &str, nome: &str, filha: &str) -> Error {
+pub(crate) fn constraint_violation(parent: &str, name: &str, child: &str) -> Error {
     Error::new(
         sqlstate::FOREIGN_KEY_VIOLATION,
         format!(
-            "update or delete on table \"{pai}\" violates foreign key constraint \"{nome}\" on table \"{filha}\""
+            "update or delete on table \"{parent}\" violates foreign key constraint \"{name}\" on table \"{child}\""
         ),
     )
 }
 
 /// Violação do lado da filha: INSERT ou UPDATE com valor que não existe no pai.
-pub(crate) fn violacao_insercao(filha: &str, nome: &str) -> Error {
+pub(crate) fn violation_insert(child: &str, name: &str) -> Error {
     Error::new(
         sqlstate::FOREIGN_KEY_VIOLATION,
-        format!("insert or update on table \"{filha}\" violates foreign key constraint \"{nome}\""),
+        format!("insert or update on table \"{child}\" violates foreign key constraint \"{name}\""),
     )
 }
 
@@ -258,20 +258,20 @@ pub struct Index {
 
 impl Index {
     /// O predicado parcial usa a coluna `nome`.
-    fn menciona_coluna(&self, nome: &str) -> bool {
+    fn mentions_column(&self, name: &str) -> bool {
         let Some((pred, _)) = &self.pred else {
             return false;
         };
-        let mut copia = pred.clone();
-        let mut achou = false;
-        crate::plan::visit_mut(&mut copia, &mut |e| {
+        let mut copy = pred.clone();
+        let mut found_any = false;
+        crate::plan::visit_mut(&mut copy, &mut |e| {
             if let Expr::Column(c) = e
-                && c == nome
+                && c == name
             {
-                achou = true;
+                found_any = true;
             }
         });
-        achou
+        found_any
     }
 
     /// Chave da linha nestas colunas. `None` quando alguma coluna é NULL: NULL não repete.
@@ -311,59 +311,57 @@ impl Table {
 
     /// Existe linha com estes valores nestas colunas. Usa a chave primária ou o índice único
     /// com as mesmas colunas, quando há; senão, varre as linhas.
-    pub(crate) fn contem(&self, cols: &[usize], valores: &[Value]) -> bool {
+    pub(crate) fn has_value(&self, cols: &[usize], values: &[Value]) -> bool {
         if let [c] = cols
             && self.pk_column() == Some(*c)
         {
-            return IndexKey::stored(&valores[0]).is_some_and(|k| self.pk_lookup(&k).is_some());
+            return IndexKey::stored(&values[0]).is_some_and(|k| self.pk_lookup(&k).is_some());
         }
         if let Some(idx) = self
             .indexes
             .iter()
-            .find(|i| i.unique && i.pred.is_none() && mesmas_colunas(&i.cols, cols))
+            .find(|i| i.unique && i.pred.is_none() && same_columns(&i.cols, cols))
         {
-            let chave: Option<Vec<IndexKey>> = idx
+            let key: Option<Vec<IndexKey>> = idx
                 .cols
                 .iter()
                 .map(|c| {
                     let p = cols.iter().position(|x| x == c)?;
-                    IndexKey::stored(&valores[p])
+                    IndexKey::stored(&values[p])
                 })
                 .collect();
-            return chave.is_some_and(|k| idx.holds(&k).is_some());
+            return key.is_some_and(|k| idx.holds(&k).is_some());
         }
-        self.rows.iter().any(|r| {
-            cols.iter()
-                .zip(valores)
-                .all(|(c, v)| mesma_chave(&r[*c], v))
-        })
+        self.rows
+            .iter()
+            .any(|r| cols.iter().zip(values).all(|(c, v)| same_key(&r[*c], v)))
     }
 
     /// Posição da linha com estes valores nas colunas `cols`, pela chave primária ou por um
     /// índice único com exatamente essas colunas. Valor nulo nunca casa.
-    pub(crate) fn posicao_de(&self, cols: &[usize], valores: &[Value]) -> Option<usize> {
+    pub(crate) fn position_of(&self, cols: &[usize], values: &[Value]) -> Option<usize> {
         if let [c] = cols
             && self.pk_column() == Some(*c)
         {
-            return IndexKey::stored(&valores[0]).and_then(|k| self.pk_lookup(&k));
+            return IndexKey::stored(&values[0]).and_then(|k| self.pk_lookup(&k));
         }
         let idx = self
             .indexes
             .iter()
-            .find(|i| i.unique && i.pred.is_none() && mesmas_colunas(&i.cols, cols))?;
-        let chave: Option<Vec<IndexKey>> = idx
+            .find(|i| i.unique && i.pred.is_none() && same_columns(&i.cols, cols))?;
+        let key: Option<Vec<IndexKey>> = idx
             .cols
             .iter()
             .map(|c| {
                 let p = cols.iter().position(|x| x == c)?;
-                IndexKey::stored(&valores[p])
+                IndexKey::stored(&values[p])
             })
             .collect();
-        idx.holds(&chave?)
+        idx.holds(&key?)
     }
 
     /// Posição da linha que conflita com `row` em alguma chave única (chave primária ou índice).
-    pub(crate) fn posicao_qualquer(&self, row: &[Value]) -> Option<usize> {
+    pub(crate) fn any_position(&self, row: &[Value]) -> Option<usize> {
         if let Some(c) = self.pk_column()
             && let Some(k) = IndexKey::stored(&row[c])
             && let Some(p) = self.pk_lookup(&k)
@@ -377,21 +375,21 @@ impl Table {
     }
 
     /// Estas colunas formam a chave primária ou um índice único (é o que a chave estrangeira pede).
-    pub(crate) fn tem_unicidade(&self, cols: &[usize]) -> bool {
-        self.pk_column().is_some_and(|p| mesmas_colunas(&[p], cols))
+    pub(crate) fn has_unique(&self, cols: &[usize]) -> bool {
+        self.pk_column().is_some_and(|p| same_columns(&[p], cols))
             || self
                 .indexes
                 .iter()
-                .any(|i| i.unique && i.pred.is_none() && mesmas_colunas(&i.cols, cols))
+                .any(|i| i.unique && i.pred.is_none() && same_columns(&i.cols, cols))
     }
 
     /// Chaves estrangeiras desta tabela (ela é a filha).
-    pub fn fks(&self) -> &[ChaveEstrangeira] {
+    pub fn fks(&self) -> &[ForeignKey] {
         &self.fks
     }
 
     /// Tabela só de leitura, montada na hora (as views de `information_schema`).
-    fn com_linhas(name: &str, columns: Vec<Column>, rows: Vec<Vec<Value>>) -> Table {
+    fn with_rows(name: &str, columns: Vec<Column>, rows: Vec<Vec<Value>>) -> Table {
         let mut t = Table::new(name.to_owned(), columns);
         t.rows = rows;
         t
@@ -418,7 +416,7 @@ impl Table {
     }
 
     /// Tabela derivada: colunas e linhas já calculadas, sem chave nem índice.
-    pub(crate) fn derivada(columns: Vec<Column>, rows: Vec<Vec<Value>>) -> Table {
+    pub(crate) fn derived(columns: Vec<Column>, rows: Vec<Vec<Value>>) -> Table {
         Table {
             name: String::new(),
             columns,
@@ -433,14 +431,14 @@ impl Table {
         self.columns.iter().position(|c| c.name == name)
     }
 
-    /// Acrescenta uma coluna no fim. As linhas existentes recebem `preenchimento`.
+    /// Acrescenta uma coluna no fim. As linhas existentes recebem `padding`.
     /// Tira a coluna `idx`. Caem junto os índices (e o predicado parcial) que usam a coluna, a
     /// chave primária se ela for a chave, e as chaves estrangeiras da tabela que a usam. As
     /// posições que vêm depois são deslocadas. Como no PostgreSQL.
     pub(crate) fn drop_column(&mut self, idx: usize) {
-        let nome = self.columns[idx].name.clone();
+        let name = self.columns[idx].name.clone();
         self.indexes
-            .retain(|i| !i.cols.contains(&idx) && !i.menciona_coluna(&nome));
+            .retain(|i| !i.cols.contains(&idx) && !i.mentions_column(&name));
         for i in &mut self.indexes {
             for c in &mut i.cols {
                 if *c > idx {
@@ -455,9 +453,9 @@ impl Table {
         {
             pk.col -= 1;
         }
-        self.fks.retain(|fk| !fk.colunas.contains(&idx));
+        self.fks.retain(|fk| !fk.columns.contains(&idx));
         for fk in &mut self.fks {
-            for c in &mut fk.colunas {
+            for c in &mut fk.columns {
                 if *c > idx {
                     *c -= 1;
                 }
@@ -469,18 +467,18 @@ impl Table {
         }
         // O predicado não usa a coluna dropada (esses índices já caíram), mas lê as posições pelo
         // snapshot: refaz o snapshot com as colunas atuais.
-        let colunas = self.columns.clone();
+        let columns = self.columns.clone();
         for i in &mut self.indexes {
             if let Some((_, cols)) = &mut i.pred {
-                *cols = colunas.clone();
+                *cols = columns.clone();
             }
         }
     }
 
-    pub(crate) fn add_column(&mut self, column: Column, preenchimento: Value) {
+    pub(crate) fn add_column(&mut self, column: Column, padding: Value) {
         self.columns.push(column);
         for row in &mut self.rows {
-            row.push(preenchimento.clone());
+            row.push(padding.clone());
         }
     }
 
@@ -517,75 +515,75 @@ impl Table {
 
     /// Troca as linhas nas posições dadas. Só mexe no índice das chaves que mudaram: primeiro
     /// tira todas as antigas, depois põe as novas, para que uma troca de chaves não colida.
-    pub(crate) fn replace(&mut self, novas: Vec<(usize, Vec<Value>)>) {
+    pub(crate) fn replace(&mut self, new_rows: Vec<(usize, Vec<Value>)>) {
         for idx in self.indexes.iter_mut().filter(|i| i.unique) {
-            let mut entrar = Vec::new();
-            for (p, row) in &novas {
-                let antiga = idx.key_of(&self.rows[*p]);
-                let nova = idx.key_of(row);
-                if antiga != nova {
-                    if let Some(key) = antiga {
+            let mut enter = Vec::new();
+            for (p, row) in &new_rows {
+                let old = idx.key_of(&self.rows[*p]);
+                let new_item = idx.key_of(row);
+                if old != new_item {
+                    if let Some(key) = old {
                         idx.keys.remove(&key);
                     }
-                    if let Some(key) = nova {
-                        entrar.push((key, *p));
+                    if let Some(key) = new_item {
+                        enter.push((key, *p));
                     }
                 }
             }
-            for (key, p) in entrar {
+            for (key, p) in enter {
                 idx.keys.insert(key, p);
             }
         }
         if let Some(pk) = &mut self.pk {
-            let mut entrar = Vec::new();
-            for (p, row) in &novas {
-                let antiga = IndexKey::stored(&self.rows[*p][pk.col]);
-                let nova = IndexKey::stored(&row[pk.col]);
-                if antiga != nova {
-                    if let Some(key) = antiga {
+            let mut enter = Vec::new();
+            for (p, row) in &new_rows {
+                let old = IndexKey::stored(&self.rows[*p][pk.col]);
+                let new_item = IndexKey::stored(&row[pk.col]);
+                if old != new_item {
+                    if let Some(key) = old {
                         pk.remove(&key);
                     }
-                    if let Some(key) = nova {
-                        entrar.push((key, *p));
+                    if let Some(key) = new_item {
+                        enter.push((key, *p));
                     }
                 }
             }
-            for (key, p) in entrar {
+            for (key, p) in enter {
                 pk.insert(key, p);
             }
         }
-        for (p, row) in novas {
+        for (p, row) in new_rows {
             self.rows[p] = row;
         }
     }
 
     /// Remove as linhas nas posições dadas (em qualquer ordem, sem repetição) e mantém a ordem
     /// das demais. O índice perde as chaves removidas e as posições restantes são descontadas.
-    pub(crate) fn delete(&mut self, posicoes: &[usize]) {
-        let mut removidas = posicoes.to_vec();
-        removidas.sort_unstable();
-        removidas.dedup();
+    pub(crate) fn delete(&mut self, positions: &[usize]) {
+        let mut removed_rows = positions.to_vec();
+        removed_rows.sort_unstable();
+        removed_rows.dedup();
         for idx in self.indexes.iter_mut().filter(|i| i.unique) {
-            for &p in &removidas {
+            for &p in &removed_rows {
                 if let Some(key) = idx.key_of(&self.rows[p]) {
                     idx.keys.remove(&key);
                 }
             }
             for pos in idx.keys.values_mut() {
-                *pos -= removidas.partition_point(|&r| r < *pos);
+                *pos -= removed_rows.partition_point(|&r| r < *pos);
             }
         }
         if let Some(pk) = &mut self.pk {
-            for &p in &removidas {
+            for &p in &removed_rows {
                 if let Some(key) = IndexKey::stored(&self.rows[p][pk.col]) {
                     pk.remove(&key);
                 }
             }
-            pk.shift_after_delete(&removidas);
+            pk.shift_after_delete(&removed_rows);
         }
         let mut i = 0;
         self.rows.retain(|_| {
-            let keep = removidas.binary_search(&i).is_err();
+            let keep = removed_rows.binary_search(&i).is_err();
             i += 1;
             keep
         });
@@ -621,12 +619,12 @@ pub struct Database {
     /// detectar escrita concorrente.
     version: u64,
     /// Tabelas derivadas materializadas no comando em curso (schema `DERIVADA_SCHEMA`). Somem
-    /// ao fim do comando; ver `derivada.rs`.
-    derivadas: BTreeMap<String, Table>,
+    /// ao fim do comando; ver `derived.rs`.
+    derived: BTreeMap<String, Table>,
 }
 
 /// Schema reservado das tabelas derivadas do comando em curso. Não aparece no catálogo.
-pub(crate) const DERIVADA_SCHEMA: &str = "$derivada";
+pub(crate) const DERIVED_SCHEMA: &str = "$derivada";
 
 impl Database {
     /// Cria um banco com o schema `public`.
@@ -636,25 +634,25 @@ impl Database {
         Self {
             schemas,
             version: 0,
-            derivadas: BTreeMap::new(),
+            derived: BTreeMap::new(),
         }
     }
 
     /// Registra uma tabela derivada materializada e devolve o nome que a consulta deve usar.
-    pub(crate) fn registrar_derivada(&mut self, tabela: Table) -> TableName {
-        let nome = format!("d{}", self.derivadas.len() + 1);
-        let mut tabela = tabela;
-        tabela.name = nome.clone();
-        self.derivadas.insert(nome.clone(), tabela);
+    pub(crate) fn register_derived(&mut self, table: Table) -> TableName {
+        let name = format!("d{}", self.derived.len() + 1);
+        let mut table = table;
+        table.name = name.clone();
+        self.derived.insert(name.clone(), table);
         TableName {
-            schema: Some(DERIVADA_SCHEMA.to_owned()),
-            name: nome,
+            schema: Some(DERIVED_SCHEMA.to_owned()),
+            name,
         }
     }
 
     /// Descarta as tabelas derivadas do comando.
-    pub(crate) fn limpar_derivadas(&mut self) {
-        self.derivadas.clear();
+    pub(crate) fn clear_derived(&mut self) {
+        self.derived.clear();
     }
 
     pub fn version(&self) -> u64 {
@@ -692,26 +690,26 @@ impl Database {
     /// Remove tabelas. Todas são localizadas antes de qualquer remoção, então um nome
     /// inexistente (sem `if_exists`) não remove nada.
     /// Tabela de um schema e nome, se existir.
-    pub(crate) fn tabela_em(&self, schema: &str, tabela: &str) -> Option<&Table> {
-        self.schemas.get(schema)?.tables.get(tabela)
+    pub(crate) fn table_in(&self, schema: &str, table: &str) -> Option<&Table> {
+        self.schemas.get(schema)?.tables.get(table)
     }
 
-    pub(crate) fn tabela_em_mut(&mut self, schema: &str, tabela: &str) -> Option<&mut Table> {
-        self.schemas.get_mut(schema)?.tables.get_mut(tabela)
+    pub(crate) fn table_in_mut(&mut self, schema: &str, table: &str) -> Option<&mut Table> {
+        self.schemas.get_mut(schema)?.tables.get_mut(table)
     }
 
     /// Chaves estrangeiras de outras tabelas que apontam para esta: (schema da filha, tabela
     /// da filha, chave).
-    pub(crate) fn referencias_a(
+    pub(crate) fn foreign_keys_to(
         &self,
         schema: &str,
-        tabela: &str,
-    ) -> Vec<(String, String, ChaveEstrangeira)> {
+        table: &str,
+    ) -> Vec<(String, String, ForeignKey)> {
         let mut out = Vec::new();
         for (s, sc) in &self.schemas {
             for (t, tb) in &sc.tables {
                 for fk in &tb.fks {
-                    if fk.pai_schema == schema && fk.pai_tabela == tabela {
+                    if fk.parent_schema == schema && fk.parent_table == table {
                         out.push((s.clone(), t.clone(), fk.clone()));
                     }
                 }
@@ -727,20 +725,20 @@ impl Database {
         if_exists: bool,
         cascade: bool,
     ) -> Result<()> {
-        let mut alvos = Vec::with_capacity(names.len());
+        let mut targets = Vec::with_capacity(names.len());
         for name in names {
             match self.locate(name, search_path) {
-                Ok(lugar) => alvos.push(lugar),
+                Ok(place) => targets.push(place),
                 Err(e) if if_exists && e.code() == sqlstate::UNDEFINED_TABLE => {}
                 Err(e) => return Err(e),
             }
         }
         // Tabelas de fora do conjunto que apontam para as que saem: erro, ou (CASCADE) a chave
         // delas some junto. Tudo é conferido antes de mexer em qualquer tabela.
-        let mut sai_chave: Vec<(String, String, String, String, String)> = Vec::new();
-        for (schema, table) in &alvos {
-            for (cs, ct, fk) in self.referencias_a(schema, table) {
-                if alvos.contains(&(cs.clone(), ct.clone())) {
+        let mut out_key: Vec<(String, String, String, String, String)> = Vec::new();
+        for (schema, table) in &targets {
+            for (cs, ct, fk) in self.foreign_keys_to(schema, table) {
+                if targets.contains(&(cs.clone(), ct.clone())) {
                     continue;
                 }
                 if !cascade {
@@ -748,24 +746,24 @@ impl Database {
                         sqlstate::DEPENDENT_OBJECTS_STILL_EXIST,
                         format!(
                             "cannot drop table {table} because other objects depend on it: constraint \"{}\" on table \"{ct}\"",
-                            fk.nome
+                            fk.name
                         ),
                     ));
                 }
-                sai_chave.push((cs, ct, fk.nome, schema.clone(), table.clone()));
+                out_key.push((cs, ct, fk.name, schema.clone(), table.clone()));
             }
         }
-        for (cs, ct, nome, ps, pt) in sai_chave {
+        for (cs, ct, name, ps, pt) in out_key {
             if let Some(t) = self
                 .schemas
                 .get_mut(&cs)
                 .and_then(|s| s.tables.get_mut(&ct))
             {
                 t.fks
-                    .retain(|f| !(f.nome == nome && f.pai_schema == ps && f.pai_tabela == pt));
+                    .retain(|f| !(f.name == name && f.parent_schema == ps && f.parent_table == pt));
             }
         }
-        for (schema, table) in alvos {
+        for (schema, table) in targets {
             if let Some(sc) = self.schemas.get_mut(&schema) {
                 sc.tables.remove(&table);
             }
@@ -779,120 +777,120 @@ impl Database {
         name: &TableName,
         search_path: &[String],
         ops: Vec<AlterOp>,
-        instante: i64,
+        instant: i64,
     ) -> Result<()> {
         let (schema, table) = self.locate(name, search_path)?;
-        let mut ocupados = nomes_do_schema(&self.schemas[&schema]);
-        let mut tabela = self.schemas[&schema].tables[&table].clone();
-        let mut pendentes: BTreeMap<(String, String), Vec<ChaveEstrangeira>> = BTreeMap::new();
+        let mut occupied = schema_names(&self.schemas[&schema]);
+        let mut table_def = self.schemas[&schema].tables[&table].clone();
+        let mut pending: BTreeMap<(String, String), Vec<ForeignKey>> = BTreeMap::new();
         for op in ops {
             match op {
                 AlterOp::AddUnique(spec) => {
-                    adicionar_uniques(&mut tabela, &mut ocupados, std::slice::from_ref(&spec))?;
+                    add_uniques(&mut table_def, &mut occupied, std::slice::from_ref(&spec))?;
                 }
                 AlterOp::AddForeignKey(spec) => {
-                    let propria = spec.ref_table.name == table
+                    let own = spec.ref_table.name == table
                         && spec.ref_table.schema.as_deref().is_none_or(|s| s == schema);
-                    let (ps, pt) = if propria {
+                    let (ps, pt) = if own {
                         (schema.clone(), table.clone())
                     } else {
                         self.locate(&spec.ref_table, search_path)?
                     };
-                    let copia;
-                    let pai: &Table = if propria {
-                        copia = tabela.clone();
-                        &copia
+                    let copy;
+                    let parent: &Table = if own {
+                        copy = table_def.clone();
+                        &copy
                     } else {
                         &self.schemas[&ps].tables[&pt]
                     };
-                    let chave = validar_fk(&tabela, &spec, pai, &ps, &pt)?;
-                    verificar_linhas(&tabela, &chave, pai)?;
-                    tabela.fks.push(chave);
+                    let key = validate_fk(&table_def, &spec, parent, &ps, &pt)?;
+                    check_rows(&table_def, &key, parent)?;
+                    table_def.fks.push(key);
                 }
                 AlterOp::DropColumn {
-                    name: nome_coluna,
+                    name: column_name,
                     if_exists,
                     cascade,
                 } => {
-                    let Some(idx) = tabela.column_index(&nome_coluna) else {
+                    let Some(idx) = table_def.column_index(&column_name) else {
                         if if_exists {
                             continue;
                         }
                         return Err(Error::new(
                             sqlstate::UNDEFINED_COLUMN,
                             format!(
-                                "column \"{nome_coluna}\" of relation \"{}\" does not exist",
+                                "column \"{column_name}\" of relation \"{}\" does not exist",
                                 name.display()
                             ),
                         ));
                     };
                     // Chave que aponta para a coluna: a que usa a coluna como pai.
-                    let aponta = |fk: &ChaveEstrangeira| {
-                        fk.pai_schema == schema
-                            && fk.pai_tabela == table
-                            && fk.colunas_pai.contains(&idx)
+                    let points_to = |fk: &ForeignKey| {
+                        fk.parent_schema == schema
+                            && fk.parent_table == table
+                            && fk.parent_columns.contains(&idx)
                     };
                     // Tabelas de fora que têm chave para esta. A lista de chaves delas é copiada em
-                    // `pendentes` e só volta ao catálogo no fim, então um erro no meio não deixa nada
+                    // `pending` e só volta ao catálogo no fim, então um erro no meio não deixa nada
                     // alterado (inclusive numa ALTER com várias operações).
-                    let mut dependentes: Vec<(String, String)> = Vec::new();
-                    let mut bloqueia = false;
+                    let mut dependents: Vec<(String, String)> = Vec::new();
+                    let mut blocks = false;
                     for (s, sc) in &self.schemas {
                         for (t, tb) in &sc.tables {
                             if s == &schema && t == &table {
                                 continue;
                             }
-                            let fks = pendentes.get(&(s.clone(), t.clone())).unwrap_or(&tb.fks);
+                            let fks = pending.get(&(s.clone(), t.clone())).unwrap_or(&tb.fks);
                             if fks
                                 .iter()
-                                .any(|fk| fk.pai_schema == schema && fk.pai_tabela == table)
+                                .any(|fk| fk.parent_schema == schema && fk.parent_table == table)
                             {
-                                dependentes.push((s.clone(), t.clone()));
-                                bloqueia |= fks.iter().any(&aponta);
+                                dependents.push((s.clone(), t.clone()));
+                                blocks |= fks.iter().any(&points_to);
                             }
                         }
                     }
-                    let proprias_bloqueiam = tabela
+                    let own_blocks = table_def
                         .fks
                         .iter()
-                        .any(|fk| aponta(fk) && !fk.colunas.contains(&idx));
-                    if (bloqueia || proprias_bloqueiam) && !cascade {
+                        .any(|fk| points_to(fk) && !fk.columns.contains(&idx));
+                    if (blocks || own_blocks) && !cascade {
                         return Err(Error::new(
                             sqlstate::DEPENDENT_OBJECTS_STILL_EXIST,
                             format!(
-                                "cannot drop column {nome_coluna} of table {} because other objects depend on it",
+                                "cannot drop column {column_name} of table {} because other objects depend on it",
                                 name.display()
                             ),
                         ));
                     }
-                    for chave in dependentes {
-                        let fks = pendentes
-                            .entry(chave.clone())
-                            .or_insert_with(|| self.schemas[&chave.0].tables[&chave.1].fks.clone());
-                        fks.retain(|fk| !aponta(fk));
+                    for key in dependents {
+                        let fks = pending
+                            .entry(key.clone())
+                            .or_insert_with(|| self.schemas[&key.0].tables[&key.1].fks.clone());
+                        fks.retain(|fk| !points_to(fk));
                         for fk in fks.iter_mut() {
-                            if fk.pai_schema == schema && fk.pai_tabela == table {
-                                remapear_pai(fk, idx);
+                            if fk.parent_schema == schema && fk.parent_table == table {
+                                remap_parent(fk, idx);
                             }
                         }
                     }
                     // Auto-referência: a própria tabela também é pai.
-                    tabela.fks.retain(|fk| !aponta(fk));
-                    for fk in tabela.fks.iter_mut() {
-                        if fk.pai_schema == schema && fk.pai_tabela == table {
-                            remapear_pai(fk, idx);
+                    table_def.fks.retain(|fk| !points_to(fk));
+                    for fk in table_def.fks.iter_mut() {
+                        if fk.parent_schema == schema && fk.parent_table == table {
+                            remap_parent(fk, idx);
                         }
                     }
-                    tabela.drop_column(idx);
+                    table_def.drop_column(idx);
                 }
                 AlterOp::AddColumn {
                     mut column,
                     if_not_exists,
                 } => {
-                    if let Some(ColumnDefault::Valor(v)) = column.default.take() {
-                        column.default = Some(ColumnDefault::Valor(v.coerce_to(column.ty)?));
+                    if let Some(ColumnDefault::Literal(v)) = column.default.take() {
+                        column.default = Some(ColumnDefault::Literal(v.coerce_to(column.ty)?));
                     }
-                    if tabela.column_index(&column.name).is_some() {
+                    if table_def.column_index(&column.name).is_some() {
                         if if_not_exists {
                             continue;
                         }
@@ -906,7 +904,7 @@ impl Database {
                         ));
                     }
                     if column.primary_key {
-                        return Err(if tabela.pk_column().is_some() {
+                        return Err(if table_def.pk_column().is_some() {
                             Error::new(
                                 sqlstate::INVALID_TABLE_DEFINITION,
                                 format!(
@@ -921,12 +919,12 @@ impl Database {
                             )
                         });
                     }
-                    let preenchimento = match &column.default {
+                    let padding = match &column.default {
                         None => Value::Null,
-                        Some(ColumnDefault::Valor(v)) => v.clone(),
-                        Some(ColumnDefault::Agora) => agora_para(column.ty, instante)?,
+                        Some(ColumnDefault::Literal(v)) => v.clone(),
+                        Some(ColumnDefault::Agora) => now_for(column.ty, instant)?,
                     };
-                    if column.not_null && preenchimento.is_null() && !tabela.rows().is_empty() {
+                    if column.not_null && padding.is_null() && !table_def.rows().is_empty() {
                         return Err(Error::new(
                             sqlstate::NOT_NULL_VIOLATION,
                             format!(
@@ -936,11 +934,11 @@ impl Database {
                             ),
                         ));
                     }
-                    tabela.add_column(column, preenchimento);
+                    table_def.add_column(column, padding);
                 }
             }
         }
-        for ((s, t), fks) in pendentes {
+        for ((s, t), fks) in pending {
             if let Some(tb) = self
                 .schemas
                 .get_mut(&s)
@@ -953,7 +951,7 @@ impl Database {
             .get_mut(&schema)
             .expect("schema localizado")
             .tables
-            .insert(table, tabela);
+            .insert(table, table_def);
         Ok(())
     }
 
@@ -975,7 +973,7 @@ impl Database {
         // CASCADE: chaves de outros schemas que apontavam para o schema removido somem junto.
         for sc in self.schemas.values_mut() {
             for tb in sc.tables.values_mut() {
-                tb.fks.retain(|f| f.pai_schema != name);
+                tb.fks.retain(|f| f.parent_schema != name);
             }
         }
         Ok(())
@@ -995,9 +993,9 @@ impl Database {
         for col in &mut columns {
             if let Some(default) = col.default.take() {
                 col.default = Some(match default {
-                    ColumnDefault::Valor(v) => ColumnDefault::Valor(v.coerce_to(col.ty)?),
+                    ColumnDefault::Literal(v) => ColumnDefault::Literal(v.coerce_to(col.ty)?),
                     ColumnDefault::Agora => {
-                        agora_para(col.ty, 0)?;
+                        now_for(col.ty, 0)?;
                         ColumnDefault::Agora
                     }
                 });
@@ -1036,35 +1034,35 @@ impl Database {
                 ))
             };
         }
-        if nomes_do_schema(schema).contains(&name.name) {
-            return Err(relacao_existe(&name.name));
+        if schema_names(schema).contains(&name.name) {
+            return Err(relation_exists(&name.name));
         }
-        let mut tabela = Table::new(name.name.clone(), columns);
-        let mut ocupados = nomes_do_schema(schema);
-        ocupados.insert(name.name.clone());
-        adicionar_uniques(&mut tabela, &mut ocupados, uniques)?;
+        let mut table = Table::new(name.name.clone(), columns);
+        let mut occupied = schema_names(schema);
+        occupied.insert(name.name.clone());
+        add_uniques(&mut table, &mut occupied, uniques)?;
         // Chaves estrangeiras: a tabela pode apontar para si mesma (o pai é a própria tabela nova).
         for spec in fks {
-            let propria = spec.ref_table.name == name.name
+            let own = spec.ref_table.name == name.name
                 && spec
                     .ref_table
                     .schema
                     .as_deref()
                     .is_none_or(|s| s == schema_name);
-            let chave = if propria {
-                validar_fk(&tabela, spec, &tabela, &schema_name, &name.name)?
+            let key = if own {
+                validate_fk(&table, spec, &table, &schema_name, &name.name)?
             } else {
                 let (s, t) = self.locate(&spec.ref_table, search_path)?;
-                let pai = &self.schemas[&s].tables[&t];
-                validar_fk(&tabela, spec, pai, &s, &t)?
+                let parent = &self.schemas[&s].tables[&t];
+                validate_fk(&table, spec, parent, &s, &t)?
             };
-            tabela.fks.push(chave);
+            table.fks.push(key);
         }
         self.schemas
             .get_mut(&schema_name)
             .expect("schema verificado acima")
             .tables
-            .insert(name.name.clone(), tabela);
+            .insert(name.name.clone(), table);
         Ok(())
     }
 
@@ -1082,21 +1080,21 @@ impl Database {
     ) -> Result<()> {
         let (schema, tname) = self.locate(table, search_path)?;
         let sc = &self.schemas[&schema];
-        let tabela = &sc.tables[&tname];
-        let cols = colunas_do_indice(tabela, columns)?;
-        let ocupados = nomes_do_schema(sc);
-        let nome = match name {
-            Some(n) if ocupados.contains(&n) => {
+        let table_def = &sc.tables[&tname];
+        let cols = columns_of_index(table_def, columns)?;
+        let occupied = schema_names(sc);
+        let name = match name {
+            Some(n) if occupied.contains(&n) => {
                 return if if_not_exists {
                     Ok(())
                 } else {
-                    Err(relacao_existe(&n))
+                    Err(relation_exists(&n))
                 };
             }
             Some(n) => n,
-            None => nome_livre(&format!("{tname}_{}_idx", columns.join("_")), &ocupados),
+            None => name_free(&format!("{tname}_{}_idx", columns.join("_")), &occupied),
         };
-        let idx = construir_indice(tabela, nome, cols, unique, predicate)?;
+        let idx = build_index(table_def, name, cols, unique, predicate)?;
         self.schemas
             .get_mut(&schema)
             .and_then(|sc| sc.tables.get_mut(&tname))
@@ -1113,35 +1111,35 @@ impl Database {
         search_path: &[String],
         if_exists: bool,
     ) -> Result<()> {
-        let mut alvos = Vec::new();
-        for nome in names {
-            let achado = search_path
+        let mut targets = Vec::new();
+        for name in names {
+            let found_row = search_path
                 .iter()
                 .filter_map(|s| self.schemas.get(s).map(|sc| (s, sc)))
                 .find_map(|(s, sc)| {
                     sc.tables
                         .iter()
-                        .find(|(_, t)| t.indexes.iter().any(|i| &i.name == nome))
+                        .find(|(_, t)| t.indexes.iter().any(|i| &i.name == name))
                         .map(|(tn, _)| (s.clone(), tn.clone()))
                 });
-            match achado {
-                Some((s, t)) => alvos.push((s, t, nome.clone())),
+            match found_row {
+                Some((s, t)) => targets.push((s, t, name.clone())),
                 None if if_exists => {}
                 None => {
                     return Err(Error::new(
                         sqlstate::UNDEFINED_OBJECT,
-                        format!("index \"{nome}\" does not exist"),
+                        format!("index \"{name}\" does not exist"),
                     ));
                 }
             }
         }
-        for (s, t, nome) in alvos {
-            if let Some(tabela) = self
+        for (s, t, name) in targets {
+            if let Some(table) = self
                 .schemas
                 .get_mut(&s)
                 .and_then(|sc| sc.tables.get_mut(&t))
             {
-                tabela.indexes.retain(|i| i.name != nome);
+                table.indexes.retain(|i| i.name != name);
             }
         }
         Ok(())
@@ -1190,9 +1188,9 @@ impl Database {
         search_path: &[String],
         database: &str,
     ) -> Result<Cow<'a, Table>> {
-        if name.schema.as_deref() == Some(DERIVADA_SCHEMA) {
+        if name.schema.as_deref() == Some(DERIVED_SCHEMA) {
             return self
-                .derivadas
+                .derived
                 .get(&name.name)
                 .map(Cow::Borrowed)
                 .ok_or_else(|| Error::new(sqlstate::UNDEFINED_TABLE, "tabela derivada sumiu"));
@@ -1208,13 +1206,13 @@ impl Database {
     }
 
     fn info_tables(&self, database: &str) -> Table {
-        let colunas = vec![
+        let columns = vec![
             Column::new("table_catalog", DataType::Text, false),
             Column::new("table_schema", DataType::Text, false),
             Column::new("table_name", DataType::Text, false),
             Column::new("table_type", DataType::Text, false),
         ];
-        let linhas = self
+        let rows = self
             .schemas
             .iter()
             .flat_map(|(s, sc)| {
@@ -1228,11 +1226,11 @@ impl Database {
                 })
             })
             .collect();
-        Table::com_linhas("tables", colunas, linhas)
+        Table::with_rows("tables", columns, rows)
     }
 
     fn info_columns(&self, database: &str) -> Table {
-        let colunas = vec![
+        let columns = vec![
             Column::new("table_catalog", DataType::Text, false),
             Column::new("table_schema", DataType::Text, false),
             Column::new("table_name", DataType::Text, false),
@@ -1241,11 +1239,11 @@ impl Database {
             Column::new("is_nullable", DataType::Text, false),
             Column::new("data_type", DataType::Text, false),
         ];
-        let mut linhas = Vec::new();
+        let mut rows = Vec::new();
         for (s, sc) in &self.schemas {
-            for (t, tabela) in &sc.tables {
-                for (i, c) in tabela.columns.iter().enumerate() {
-                    linhas.push(vec![
+            for (t, table) in &sc.tables {
+                for (i, c) in table.columns.iter().enumerate() {
+                    rows.push(vec![
                         Value::Text(database.to_owned()),
                         Value::Text(s.clone()),
                         Value::Text(t.clone()),
@@ -1257,7 +1255,7 @@ impl Database {
                 }
             }
         }
-        Table::com_linhas("columns", colunas, linhas)
+        Table::with_rows("columns", columns, rows)
     }
 
     pub(crate) fn table_mut(
@@ -1280,39 +1278,39 @@ impl Default for Database {
     }
 }
 
-fn relacao_existe(nome: &str) -> Error {
+fn relation_exists(name: &str) -> Error {
     Error::new(
         sqlstate::DUPLICATE_TABLE,
-        format!("relation \"{nome}\" already exists"),
+        format!("relation \"{name}\" already exists"),
     )
 }
 
 /// Nomes de tabelas e de índices do schema: eles dividem o mesmo espaço de nomes.
-fn nomes_do_schema(schema: &Schema) -> HashSet<String> {
-    let mut nomes = HashSet::new();
-    for (nome, tabela) in &schema.tables {
-        nomes.insert(nome.clone());
-        nomes.extend(tabela.indexes.iter().map(|i| i.name.clone()));
+fn schema_names(schema: &Schema) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for (name, table) in &schema.tables {
+        names.insert(name.clone());
+        names.extend(table.indexes.iter().map(|i| i.name.clone()));
     }
-    nomes
+    names
 }
 
 /// `base`, ou `base1`, `base2`... quando `base` já está ocupado.
-fn nome_livre(base: &str, ocupados: &HashSet<String>) -> String {
-    if !ocupados.contains(base) {
+fn name_free(base: &str, occupied: &HashSet<String>) -> String {
+    if !occupied.contains(base) {
         return base.to_owned();
     }
     (1..)
         .map(|n| format!("{base}{n}"))
-        .find(|c| !ocupados.contains(c))
+        .find(|c| !occupied.contains(c))
         .expect("sempre há um nome livre")
 }
 
-fn colunas_do_indice(tabela: &Table, nomes: &[String]) -> Result<Vec<usize>> {
-    nomes
+fn columns_of_index(table: &Table, names: &[String]) -> Result<Vec<usize>> {
+    names
         .iter()
         .map(|n| {
-            tabela.column_index(n).ok_or_else(|| {
+            table.column_index(n).ok_or_else(|| {
                 Error::new(
                     sqlstate::UNDEFINED_COLUMN,
                     format!("column \"{n}\" does not exist"),
@@ -1323,22 +1321,22 @@ fn colunas_do_indice(tabela: &Table, nomes: &[String]) -> Result<Vec<usize>> {
 }
 
 /// Constrói um índice sobre uma tabela já existente. Com `unique`, confere as linhas atuais.
-fn construir_indice(
-    tabela: &Table,
-    nome: String,
+fn build_index(
+    table: &Table,
+    name: String,
     cols: Vec<usize>,
     unique: bool,
     predicate: Option<Expr>,
 ) -> Result<Index> {
     let mut idx = Index {
-        name: nome,
+        name,
         cols,
         unique,
-        pred: predicate.map(|e| (e, tabela.columns.clone())),
+        pred: predicate.map(|e| (e, table.columns.clone())),
         keys: HashMap::new(),
     };
     if unique {
-        for (p, row) in tabela.rows.iter().enumerate() {
+        for (p, row) in table.rows.iter().enumerate() {
             if let Some(key) = idx.key_of(row) {
                 if idx.keys.contains_key(&key) {
                     return Err(Error::new(
@@ -1354,24 +1352,24 @@ fn construir_indice(
 }
 
 /// Constraints UNIQUE de uma tabela. Sem nome, o nome é `tabela_colunas_key`, como no Postgres.
-fn adicionar_uniques(
-    tabela: &mut Table,
-    ocupados: &mut HashSet<String>,
+fn add_uniques(
+    table: &mut Table,
+    occupied: &mut HashSet<String>,
     specs: &[UniqueSpec],
 ) -> Result<()> {
     for spec in specs {
-        let cols = colunas_do_indice(tabela, &spec.columns)?;
-        let nome = match &spec.name {
-            Some(n) if ocupados.contains(n) => return Err(relacao_existe(n)),
+        let cols = columns_of_index(table, &spec.columns)?;
+        let name = match &spec.name {
+            Some(n) if occupied.contains(n) => return Err(relation_exists(n)),
             Some(n) => n.clone(),
-            None => nome_livre(
-                &format!("{}_{}_key", tabela.name, spec.columns.join("_")),
-                ocupados,
+            None => name_free(
+                &format!("{}_{}_key", table.name, spec.columns.join("_")),
+                occupied,
             ),
         };
-        let idx = construir_indice(tabela, nome.clone(), cols, true, None)?;
-        tabela.add_index(idx);
-        ocupados.insert(nome);
+        let idx = build_index(table, name.clone(), cols, true, None)?;
+        table.add_index(idx);
+        occupied.insert(name);
     }
     Ok(())
 }
@@ -1389,7 +1387,7 @@ mod tests {
     use std::collections::HashMap;
 
     /// Índice esperado, refeito a partir das linhas (o que `rebuild` faria).
-    fn esperado(table: &Table) -> HashMap<IndexKey, usize> {
+    fn expected_value(table: &Table) -> HashMap<IndexKey, usize> {
         let col = table.pk_column().expect("tabela com chave");
         table
             .rows()
@@ -1400,7 +1398,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_no_meio_mantem_ordem_e_indice() {
+    fn delete_in_middle_keeps_order_and_index() {
         let mut db = Database::new();
         let mut pk = Column::new("id", DataType::Int4, true);
         pk.primary_key = true;
@@ -1430,7 +1428,7 @@ mod tests {
                 Value::Int4(6)
             ]
         );
-        assert_eq!(t.pk_entries(), esperado(t));
+        assert_eq!(t.pk_entries(), expected_value(t));
         assert_eq!(t.pk_lookup(&IndexKey::Int(2)), None);
         assert_eq!(t.pk_lookup(&IndexKey::Int(6)), Some(3));
 
@@ -1439,7 +1437,7 @@ mod tests {
     }
 
     #[test]
-    fn replace_troca_chaves_sem_colidir_e_mantem_o_indice() {
+    fn replace_swaps_keys_without_collision_and_keeps_index() {
         let mut db = Database::new();
         let mut pk = Column::new("id", DataType::Int4, true);
         pk.primary_key = true;
@@ -1466,13 +1464,13 @@ mod tests {
             (0, vec![Value::Int4(2), Value::Null]),
             (1, vec![Value::Int4(1), Value::Null]),
         ]);
-        assert_eq!(t.pk_entries(), esperado(t));
+        assert_eq!(t.pk_entries(), expected_value(t));
         assert_eq!(t.pk_lookup(&IndexKey::Int(1)), Some(1));
         assert_eq!(t.pk_lookup(&IndexKey::Int(2)), Some(0));
     }
 
     #[test]
-    fn indice_da_chave_acompanha_cada_append() {
+    fn key_index_follows_each_append() {
         let mut db = Database::new();
         let mut pk = Column::new("id", DataType::Int4, true);
         pk.primary_key = true;
@@ -1494,9 +1492,9 @@ mod tests {
             vec![Value::Int4(10), Value::Null],
             vec![Value::Int4(20), Value::Null],
         ]);
-        assert_eq!(t.pk_entries(), esperado(t));
+        assert_eq!(t.pk_entries(), expected_value(t));
         t.append(vec![vec![Value::Int4(30), Value::Null]]);
-        assert_eq!(t.pk_entries(), esperado(t));
+        assert_eq!(t.pk_entries(), expected_value(t));
         assert_eq!(t.pk_lookup(&IndexKey::Int(20)), Some(1));
         assert_eq!(t.pk_lookup(&IndexKey::Int(99)), None);
     }

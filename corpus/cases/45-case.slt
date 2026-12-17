@@ -1,7 +1,7 @@
 # CASE WHEN (pesquisada e simples), sem ELSE dá NULL, usado em WHERE, ORDER BY e agregação.
 # Conferido contra o PostgreSQL 17.
-# transacao-propria
-# limpar: cs
+# own-transaction
+# clean: cs
 
 query I
 SELECT CASE WHEN 1>0 THEN 'a' ELSE 'b' END

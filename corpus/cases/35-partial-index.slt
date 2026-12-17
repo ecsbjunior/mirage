@@ -1,0 +1,61 @@
+# CREATE UNIQUE INDEX ... WHERE: a unicidade vale só entre as linhas que satisfazem o
+# predicado. NULL no predicado fica de fora. Conferido contra o PostgreSQL 17.
+# clean: pi
+
+statement ok
+CREATE TABLE pi (id int4 PRIMARY KEY, nfe int4, kind int4);
+
+statement ok
+CREATE UNIQUE INDEX pi_nfe_kind ON pi (nfe, kind) WHERE kind NOT IN (5, 6, 8);
+
+statement ok
+INSERT INTO pi VALUES (1, 1, 1);
+
+# Mesma chave dentro do predicado: viola.
+statement error 23505
+INSERT INTO pi VALUES (2, 1, 1);
+
+# Chaves repetidas, mas fora do predicado (5, 6 e 8 não entram no índice).
+statement ok
+INSERT INTO pi VALUES (3, 1, 5), (4, 1, 5), (5, 1, 6);
+
+statement ok
+INSERT INTO pi VALUES (6, 2, 1);
+
+# kind NULL: o predicado dá NULL, então a linha não entra no índice.
+statement ok
+INSERT INTO pi VALUES (7, 1, NULL);
+
+# UPDATE que move a linha para dentro do predicado, com chave já usada: viola.
+statement error 23505
+UPDATE pi SET kind = 1 WHERE id = 3;
+
+statement ok
+UPDATE pi SET kind = 7 WHERE id = 3;
+
+# Depois de apagar a linha 1, a chave (1, 1) fica livre.
+statement ok
+DELETE FROM pi WHERE id = 1;
+
+statement ok
+INSERT INTO pi VALUES (8, 1, 1);
+
+# Criar índice único sobre dados que violam: 23505, e o índice não é criado.
+statement error 23505
+CREATE UNIQUE INDEX pi_nfe_vivo ON pi (nfe) WHERE kind IS NOT NULL;
+
+statement error 42703
+CREATE INDEX pi_x ON pi (nfe) WHERE zz = 1;
+
+statement error 42804
+CREATE INDEX pi_y ON pi (nfe) WHERE nfe;
+
+query I
+SELECT count(*) FROM pi
+----
+6
+
+query I
+SELECT id FROM pi WHERE kind IS NULL
+----
+7

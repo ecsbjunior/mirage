@@ -1,5 +1,5 @@
-# transacao-propria
-# limpar: ddl_a, ddl_b
+# own-transaction
+# clean: ddl_a, ddl_b
 # DROP TABLE: remoção simples, IF EXISTS e rollback de DROP dentro de transação.
 
 statement ok

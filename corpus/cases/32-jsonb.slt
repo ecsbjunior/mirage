@@ -1,6 +1,6 @@
 # jsonb: texto canônico igual ao do Postgres (ordem das chaves, chave repetida, escala de
 # número, escape), NULL e entrada inválida. Conferido contra o PostgreSQL 17.
-# limpar: jb
+# clean: jb
 
 statement ok
 CREATE TABLE jb (id int4 PRIMARY KEY, doc jsonb);

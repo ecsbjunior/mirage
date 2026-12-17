@@ -8,10 +8,10 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::catalog::{Database, Table, TableName};
-use crate::derivada;
+use crate::derived;
 use crate::error::{Error, Result, sqlstate};
 use crate::plan::{
-    AggFunc, ConflictAction, Consulta, Distinct, Expr, Select, SelectItem, Statement,
+    AggFunc, ConflictAction, Distinct, Expr, Query, Select, SelectItem, Statement,
     for_each_expr_mut, for_each_root_mut,
 };
 use crate::session::Session;
@@ -38,20 +38,20 @@ pub fn prepare(
 
     // Derivadas: a inferência anda sobre a forma com tabelas de nome reservado (colunas
     // calculadas, sem linhas). O comando preparado continua com as derivadas originais.
-    let estatica = derivada::estatica(&stmt, db, session)?;
-    let forma: &Statement = estatica.as_ref().map_or(&stmt, |e| &e.stmt);
-    let vazio = BTreeMap::new();
-    let tabelas = estatica.as_ref().map_or(&vazio, |e| &e.tabelas);
-    let busca = |n: &TableName| derivada::busca(db, tabelas, session, n);
+    let static_value = derived::static_value(&stmt, db, session)?;
+    let shape: &Statement = static_value.as_ref().map_or(&stmt, |e| &e.stmt);
+    let empty = BTreeMap::new();
+    let tables = static_value.as_ref().map_or(&empty, |e| &e.tables);
+    let search = |n: &TableName| derived::search(db, tables, session, n);
 
     // Com RETURNING, a inferência percorre o comando interno e depois a projeção.
-    let (interno, retorno) = match forma {
+    let (internal, return_value) = match shape {
         Statement::Returning { stmt, items } => (stmt.as_ref(), Some(items.as_slice())),
-        outro => (outro, None),
+        other => (other, None),
     };
-    match interno {
+    match internal {
         Statement::Select(original) => {
-            inferir_select(&mut inf, original, &busca, session)?;
+            infer_select(&mut inf, original, &search, session)?;
         }
         Statement::Insert {
             table: name,
@@ -72,10 +72,10 @@ pub fn prepare(
                     inf.walk(e, None, targets.get(i).copied().flatten());
                 }
             }
-            if let Some(ConflictAction::DoUpdate(atribuicoes)) =
+            if let Some(ConflictAction::DoUpdate(assignment_list)) =
                 on_conflict.as_ref().map(|c| &c.action)
             {
-                for (col, e) in atribuicoes {
+                for (col, e) in assignment_list {
                     let ty = table.column_index(col).map(|i| table.columns[i].ty);
                     inf.walk(e, Some(table), ty);
                 }
@@ -98,20 +98,20 @@ pub fn prepare(
                         inf.walk(f, Some(table), Some(DataType::Bool));
                     }
                 }
-                Some(origem) => {
+                Some(origin) => {
                     // Com FROM, a condição e a fonte andam como num SELECT com JOIN: o SELECT
                     // sintético traz a mesma forma estática das derivadas.
-                    let sel = crate::exec::select_de_update(name, &[], filter.as_ref(), origem);
+                    let sel = crate::exec::select_of_update(name, &[], filter.as_ref(), origin);
                     let sel_stmt = Statement::Select(Box::new(sel));
-                    let est = derivada::estatica(&sel_stmt, db, session)?;
-                    let forma = est.as_ref().map_or(&sel_stmt, |e| &e.stmt);
-                    let vazio = BTreeMap::new();
-                    let tabs = est.as_ref().map_or(&vazio, |e| &e.tabelas);
-                    let busca_fonte = |n: &TableName| derivada::busca(db, tabs, session, n);
-                    if let Statement::Select(s) = forma {
-                        inferir_select(&mut inf, s, &busca_fonte, session)?;
+                    let estimate = derived::static_value(&sel_stmt, db, session)?;
+                    let shape = estimate.as_ref().map_or(&sel_stmt, |e| &e.stmt);
+                    let empty = BTreeMap::new();
+                    let table_list = estimate.as_ref().map_or(&empty, |e| &e.tables);
+                    let search_source = |n: &TableName| derived::search(db, table_list, session, n);
+                    if let Statement::Select(s) = shape {
+                        infer_select(&mut inf, s, &search_source, session)?;
                     }
-                    if let Some(e) = &est {
+                    if let Some(e) = &estimate {
                         inf.subs.extend(e.extras.iter().cloned());
                     }
                 }
@@ -133,8 +133,8 @@ pub fn prepare(
         }
         _ => {}
     }
-    if let (Some(items), Some(nome)) = (retorno, interno.write_table()) {
-        let table = db.table(nome, path)?;
+    if let (Some(items), Some(name)) = (return_value, internal.write_table()) {
+        let table = db.table(name, path)?;
         for item in items {
             if let SelectItem::Expr { expr, .. } = item {
                 inf.walk(expr, Some(table), None);
@@ -143,12 +143,12 @@ pub fn prepare(
     }
 
     // As consultas das derivadas também têm parâmetros: entram na fila com as de IN.
-    if let Some(e) = &estatica {
+    if let Some(e) = &static_value {
         inf.subs.extend(e.extras.iter().cloned());
     }
     // Subconsultas achadas durante a inferência, cada uma com a própria tabela.
     while let Some(sub) = inf.subs.pop() {
-        inferir_select(&mut inf, &sub, &busca, session)?;
+        infer_select(&mut inf, &sub, &search, session)?;
     }
 
     let count = inf.max.max(declared.len());
@@ -203,8 +203,8 @@ pub(crate) fn compatible(a: DataType, b: DataType) -> bool {
             DataType::Int2 | DataType::Int4 | DataType::Int8 | DataType::Float8 | DataType::Numeric
         )
     };
-    let data = |t: DataType| matches!(t, DataType::Timestamp | DataType::TimestampTz);
-    a == b || (numeric(a) && numeric(b)) || (data(a) && data(b))
+    let date = |t: DataType| matches!(t, DataType::Timestamp | DataType::TimestampTz);
+    a == b || (numeric(a) && numeric(b)) || (date(a) && date(b))
 }
 
 /// Troca `$n` em todo o comando, incluindo as consultas das derivadas.
@@ -213,31 +213,31 @@ fn substitute_stmt(stmt: &mut Statement, values: &[Value]) {
         Statement::Select(s) => substitute_select(s, values),
         Statement::Update { from, .. } => {
             if let Some(c) = from.as_mut().and_then(|o| o.sub.as_mut()) {
-                substitute_consulta(c, values);
+                substitute_query(c, values);
             }
             for_each_expr_mut(stmt, &mut |e| substitute(e, values));
         }
-        outro => for_each_expr_mut(outro, &mut |e| substitute(e, values)),
+        other => for_each_expr_mut(other, &mut |e| substitute(e, values)),
     }
 }
 
 fn substitute_select(s: &mut Select, values: &[Value]) {
     if let Some(c) = &mut s.from_sub {
-        substitute_consulta(c, values);
+        substitute_query(c, values);
     }
     for join in &mut s.joins {
         if let Some(c) = &mut join.sub {
-            substitute_consulta(c, values);
+            substitute_query(c, values);
         }
     }
     for_each_root_mut(s, &mut |e| substitute(e, values));
 }
 
-fn substitute_consulta(c: &mut Consulta, values: &[Value]) {
+fn substitute_query(c: &mut Query, values: &[Value]) {
     match c {
-        Consulta::Select(s) => substitute_select(s, values),
-        Consulta::UniaoTodos(ramos) => {
-            for s in ramos {
+        Query::Select(s) => substitute_select(s, values),
+        Query::UnionAll(branches) => {
+            for s in branches {
                 substitute_select(s, values);
             }
         }
@@ -246,26 +246,26 @@ fn substitute_consulta(c: &mut Consulta, values: &[Value]) {
 
 /// Infere os tipos dos parâmetros de uma consulta `SELECT`. As subconsultas de `IN` são
 /// anotadas em `inf.subs` e inferidas depois, cada uma com a própria tabela.
-fn inferir_select<'a>(
+fn infer_select<'a>(
     inf: &mut Inference,
     original: &Select,
-    busca: &dyn Fn(&TableName) -> Result<Cow<'a, Table>>,
+    search: &dyn Fn(&TableName) -> Result<Cow<'a, Table>>,
     session: &Session,
 ) -> Result<()> {
     // Com JOIN, a inferência anda sobre a consulta resolvida (nomes `alias.coluna`).
-    let resolvida;
+    let resolved;
     let (s, vista) = if original.joins.is_empty() {
         (original, None)
     } else {
-        let (r, juncao) = crate::join::resolver_consulta_com(original, busca, session)?;
-        resolvida = r;
-        (&resolvida, Some(juncao.vista))
+        let (r, join) = crate::join::resolve_query_with(original, search, session)?;
+        resolved = r;
+        (&resolved, Some(join.vista))
     };
-    let origem = match &s.from {
-        Some(name) if vista.is_none() => Some(busca(name)?),
+    let origin = match &s.from {
+        Some(name) if vista.is_none() => Some(search(name)?),
         _ => None,
     };
-    let table = vista.as_ref().or(origem.as_deref());
+    let table = vista.as_ref().or(origin.as_deref());
     if let Some(f) = &s.filter {
         inf.walk(f, table, Some(DataType::Bool));
     }
@@ -278,7 +278,7 @@ fn inferir_select<'a>(
     if let Some(h) = &s.having {
         inf.walk(h, table, Some(DataType::Bool));
     }
-    if let Some(Distinct::Em(exprs)) = &s.distinct {
+    if let Some(Distinct::DistinctOn(exprs)) = &s.distinct {
         for e in exprs {
             inf.walk(e, table, None);
         }
@@ -355,10 +355,10 @@ impl Inference {
             }
             Expr::Cast { expr, ty } => self.walk(expr, table, Some(*ty)),
             Expr::InList { expr, list, .. } => {
-                let tipo = static_type(expr, table);
+                let ty = static_type(expr, table);
                 self.walk(expr, table, None);
                 for item in list.iter() {
-                    self.walk(item, table, tipo);
+                    self.walk(item, table, ty);
                 }
             }
             Expr::Coalesce(args) => {

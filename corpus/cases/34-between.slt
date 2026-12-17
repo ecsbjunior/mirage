@@ -1,6 +1,6 @@
 # BETWEEN e NOT BETWEEN: limites incluídos, NULL no valor e nos limites, texto e timestamp
 # com literal convertido, e BETWEEN dentro de JOIN. Conferido contra o PostgreSQL 17.
-# limpar: bt, bd
+# clean: bt, bd
 
 statement ok
 CREATE TABLE bt (id int4 PRIMARY KEY, v int4, s text);

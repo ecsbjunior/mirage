@@ -10,7 +10,7 @@ fn err_code(db: &mut Database, s: &mut Session, sql: &str) -> &'static str {
 }
 
 #[test]
-fn fluxo_completo_do_criterio_de_testavel() {
+fn full_testable_criterion_flow() {
     let mut db = Database::new();
     let mut s = Session::new();
     execute(
@@ -55,7 +55,7 @@ fn fluxo_completo_do_criterio_de_testavel() {
 }
 
 #[test]
-fn identificadores_sem_aspas_sao_minusculos_e_com_aspas_preservam() {
+fn unquoted_identifiers_are_lowercase_and_quoted_preserve_case() {
     let mut db = Database::new();
     let mut s = Session::new();
     execute(&mut db, &mut s, "CREATE TABLE Pessoas (Id int4);").unwrap();
@@ -71,14 +71,14 @@ fn identificadores_sem_aspas_sao_minusculos_e_com_aspas_preservam() {
 }
 
 #[test]
-fn sintaxe_invalida_gera_42601() {
+fn invalid_syntax_raises_42601() {
     let mut db = Database::new();
     let mut s = Session::new();
     assert_eq!(err_code(&mut db, &mut s, "SELEC 1"), "42601");
 }
 
 #[test]
-fn comando_nao_suportado_gera_0a000() {
+fn unsupported_command_raises_0a000() {
     let mut db = Database::new();
     let mut s = Session::new();
     assert_eq!(
@@ -92,7 +92,7 @@ fn comando_nao_suportado_gera_0a000() {
 }
 
 #[test]
-fn select_sem_from_e_alias() {
+fn select_without_from_and_alias() {
     let mut db = Database::new();
     let mut s = Session::new();
     let r = execute(&mut db, &mut s, "SELECT 1 AS um;").unwrap();

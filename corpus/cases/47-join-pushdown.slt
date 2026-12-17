@@ -1,7 +1,7 @@
 # WHERE com predicado de uma só tabela sobre JOIN: o filtro pode ser empurrado para a tabela
 # antes do join, mas em LEFT JOIN o lado nulável não pode. Conferido contra o PostgreSQL 17.
-# transacao-propria
-# limpar: jp_g, jp_gc, jp_c
+# own-transaction
+# clean: jp_g, jp_gc, jp_c
 
 statement ok
 CREATE TABLE jp_g (id int4 PRIMARY KEY, nome text);

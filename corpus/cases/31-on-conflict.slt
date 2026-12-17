@@ -1,6 +1,6 @@
 # INSERT ... ON CONFLICT: alvo, DO NOTHING, DO UPDATE com excluded, erros de árbitro e
 # atomicidade do comando. Conferido contra o PostgreSQL 17.
-# limpar: oc_t, oc_c, oc_n
+# clean: oc_t, oc_c, oc_n
 
 statement ok
 CREATE TABLE oc_t (id int4 PRIMARY KEY, nome text UNIQUE, q bigint NOT NULL);

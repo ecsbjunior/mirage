@@ -47,13 +47,13 @@ console.log(await knex('usuarios').where('id', 1)); // [ { id: 1, nome: 'Ana' } 
 await knex.destroy();
 ```
 
-### Conversores de tipo
+### TypeParsers de tipo
 
-`conversores` troca a conversão de um tipo do PostgreSQL por OID, como `pg.types.setTypeParser`, só para esta instância. Os OIDs são os do catálogo do PostgreSQL (`20` é `int8`, `1114` é `timestamp`, `1184` é `timestamptz`):
+`typeParsers` troca a conversão de um tipo do PostgreSQL por OID, como `pg.types.setTypeParser`, só para esta instância. Os OIDs são os do catálogo do PostgreSQL (`20` é `int8`, `1114` é `timestamp`, `1184` é `timestamptz`):
 
 ```js
 const m = new Mirage();
-const knex = m.createKnex({ conversores: { 20: (v) => parseInt(v, 10) } });
+const knex = m.createKnex({ typeParsers: { 20: (v) => parseInt(v, 10) } });
 ```
 
 `client` e `connection` não podem ser passados: o mirage define os dois. Passar qualquer um lança `TypeError`.
@@ -149,11 +149,11 @@ Publicado como `mirage-node`, com o binário `lib/mirage.linux-x64-gnu.node` inc
 
 ```sh
 npm run bench                   # run completo: portão, medição, memória e relatório
-npm run bench -- --rapido       # validação do fluxo, com poucas rodadas: não é número final
-npm run bench -- --repeticoes 3 --saida bench/resultados/minha-maquina.md
+npm run bench -- --fast       # validação do fluxo, com poucas rodadas: não é número final
+npm run bench -- --repetitions 3 --output bench/results/minha-maquina.md
 ```
 
-O que sai, em `bench/resultados/` (ignorado pelo git):
+O que sai, em `bench/results/` (ignorado pelo git):
 - `<nome>.md`: relatório com máquina, versões, tabela de tempo, GC, memória e os cenários fora da comparação;
 - `<nome>.json`: dados brutos, para gerar outro relatório depois.
 

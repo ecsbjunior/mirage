@@ -1,6 +1,6 @@
 # JOIN no SELECT: INNER, LEFT, CROSS, self-join, três tabelas, x.*, *, count(*), erros de
 # nome (42702, 42P01, 42703, 42712) e escopo do ON. Conferido contra o PostgreSQL 17.
-# limpar: j_item, j_ped, j_cli, j_x, j_y
+# clean: j_item, j_ped, j_cli, j_x, j_y
 # Colunas com o mesmo nome não entram em caso de corpus: o runner do Node indexa a linha pelo
 # nome, como o driver pg, e a última coluna de mesmo nome sobrescreve a primeira.
 

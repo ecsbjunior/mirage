@@ -2,9 +2,9 @@
 //!
 //! Cada conexão aceita ganha uma `Session` própria e compartilha o `Database`.
 
-mod estendido;
+mod extended;
 mod simple;
-mod valores;
+mod values;
 
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -169,18 +169,18 @@ fn to_pg(e: mirage_core::Error) -> PgWireError {
 /// As conexões ficam num `JoinSet`: quem cancela esta future (por exemplo com `abort`)
 /// também encerra as conexões abertas.
 pub async fn serve(listener: TcpListener, db: Arc<Mutex<Database>>) -> std::io::Result<()> {
-    let mut conexoes = tokio::task::JoinSet::new();
+    let mut connections = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
-            aceita = listener.accept() => {
-                let (socket, _addr) = aceita?;
+            accepts = listener.accept() => {
+                let (socket, _addr) = accepts?;
                 let conn = Connection::new(db.clone());
-                conexoes.spawn(async move {
+                connections.spawn(async move {
                     let _ = pgwire::tokio::process_socket(socket, None, conn).await;
                 });
             }
             // Remove as conexões que já terminaram, para o conjunto não crescer sem limite.
-            Some(_) = conexoes.join_next(), if !conexoes.is_empty() => {}
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
         }
     }
 }
@@ -188,6 +188,6 @@ pub async fn serve(listener: TcpListener, db: Arc<Mutex<Database>>) -> std::io::
 /// OID do protocolo e `typlen` de um tipo do mirage. Usado por quem descreve colunas sem
 /// passar pelo protocolo (por exemplo, o binding Node).
 pub fn type_oid(ty: mirage_core::DataType) -> (u32, i16) {
-    let (pg, size) = valores::pg_type(ty);
+    let (pg, size) = values::pg_type(ty);
     (pg.oid(), size)
 }

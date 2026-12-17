@@ -2,16 +2,16 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 
 use crate::catalog::{
-    ChaveEstrangeira, Column, ColumnDefault, Database, Table, TableName, agora_para, mesma_chave,
-    violacao_insercao, violacao_restricao,
+    Column, ColumnDefault, Database, ForeignKey, Table, TableName, constraint_violation, now_for,
+    same_key, violation_insert,
 };
-use crate::derivada;
+use crate::derived;
 use crate::error::{Error, Result, sqlstate};
 use crate::group;
 use crate::index::{IndexKey, Probe};
 use crate::join;
 use crate::plan::{
-    Acao, AggFunc, ArithOp, CmpOp, ColumnMeta, ConflictAction, Distinct, Expr, Join, JoinKind,
+    AggFunc, ArithOp, CmpOp, ColumnMeta, ConflictAction, Distinct, Expr, FkAction, Join, JoinKind,
     OnConflict, OrderBy, QueryResult, Select, SelectItem, Statement, for_each_expr_mut,
     for_each_root_mut, visit_mut,
 };
@@ -22,7 +22,7 @@ use crate::types::{DataType, Value};
 /// Executa um comando na sessão. Fora de transação, escreve direto no banco compartilhado.
 /// Dentro de uma transação (`BEGIN` ... `COMMIT`), roda sobre a cópia da transação.
 pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
-    session.set_instante(crate::datetime::agora());
+    session.set_instant(crate::datetime::agora());
     match stmt {
         Statement::Begin => return Ok(begin(db, session)),
         Statement::Commit => return commit(db, session),
@@ -40,24 +40,24 @@ pub fn execute(db: &mut Database, session: &mut Session, stmt: Statement) -> Res
                 "current transaction is aborted, commands ignored until end of transaction block",
             ));
         }
-        let resultado = run(&mut tx.db, session, stmt);
-        if resultado.is_err() {
+        let result = run(&mut tx.db, session, stmt);
+        if result.is_err() {
             tx.failed = true;
         }
         session.put_transaction(tx);
-        return resultado;
+        return result;
     }
-    let escreve = escreve(&stmt);
-    let resultado = run(db, session, stmt);
-    if escreve && resultado.is_ok() {
+    let writes = writes(&stmt);
+    let result = run(db, session, stmt);
+    if writes && result.is_ok() {
         let v = db.version() + 1;
         db.set_version(v);
     }
-    resultado
+    result
 }
 
 /// Comandos que alteram o banco (DDL ou DML).
-fn escreve(stmt: &Statement) -> bool {
+fn writes(stmt: &Statement) -> bool {
     match stmt {
         Statement::Insert { .. }
         | Statement::Update { .. }
@@ -69,7 +69,7 @@ fn escreve(stmt: &Statement) -> bool {
         | Statement::AlterTable { .. }
         | Statement::CreateIndex { .. }
         | Statement::DropIndex { .. } => true,
-        Statement::Returning { stmt, .. } => escreve(stmt),
+        Statement::Returning { stmt, .. } => writes(stmt),
         _ => false,
     }
 }
@@ -102,36 +102,36 @@ fn commit(db: &mut Database, session: &mut Session) -> Result<QueryResult> {
             "could not serialize access due to concurrent update",
         ));
     }
-    let mut nova = tx.db;
-    nova.set_version(db.version() + 1);
-    *db = nova;
+    let mut new_item = tx.db;
+    new_item.set_version(db.version() + 1);
+    *db = new_item;
     Ok(command("COMMIT"))
 }
 
 /// Executa um comando sobre `db` (o banco da transação, ou o compartilhado). As tabelas
 /// derivadas do comando somem ao fim dele.
 fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
-    let resultado = executar(db, session, stmt);
-    db.limpar_derivadas();
-    resultado
+    let result = run_statement(db, session, stmt);
+    db.clear_derived();
+    result
 }
 
 /// Materializa as derivadas e executa o comando. Sem limpar o registro: as derivadas também
 /// passam por aqui, e o comando de fora ainda precisa das tabelas que já foram calculadas.
-pub(crate) fn executar(
+pub(crate) fn run_statement(
     db: &mut Database,
     session: &mut Session,
     mut stmt: Statement,
 ) -> Result<QueryResult> {
-    derivada::materializar_stmt(&mut stmt, db, session)?;
-    let stmt = preparar(stmt, db, session)?;
+    derived::materialize_stmt(&mut stmt, db, session)?;
+    let stmt = prepare_fn(stmt, db, session)?;
     match stmt {
         Statement::SetGuc { name, value } => {
             session.set_guc(&name, &value)?;
             Ok(command("SET"))
         }
         Statement::SetConfig { name, value, local } => {
-            let nome = match eval(&name, &[], &[])? {
+            let name = match eval(&name, &[], &[])? {
                 Value::Text(s) => s,
                 _ => {
                     return Err(Error::new(
@@ -140,18 +140,18 @@ pub(crate) fn executar(
                     ));
                 }
             };
-            let valor = eval(&value, &[], &[])?.to_text().unwrap_or_default();
+            let value = eval(&value, &[], &[])?.to_text().unwrap_or_default();
             // `local` vem como booleano; NULL conta como falso. Ainda não é desfeito no fim da transação.
             let _local = matches!(eval(&local, &[], &[])?, Value::Bool(true));
-            session.set_guc(&nome, &valor)?;
+            session.set_guc(&name, &value)?;
             // Devolve o valor como ficou guardado (o fuso vira o nome canônico).
-            let novo = session.guc(&nome)?;
+            let new_item = session.guc(&name)?;
             Ok(QueryResult {
                 columns: vec![ColumnMeta {
                     name: "set_config".to_owned(),
                     ty: DataType::Text,
                 }],
-                rows: vec![vec![Value::Text(novo)]],
+                rows: vec![vec![Value::Text(new_item)]],
                 command_tag: "SELECT 1".to_owned(),
             })
         }
@@ -182,7 +182,7 @@ pub(crate) fn executar(
             Ok(command("DROP SCHEMA"))
         }
         Statement::AlterTable { table, ops } => {
-            db.alter_table(&table, session.search_path(), ops, session.instante())?;
+            db.alter_table(&table, session.search_path(), ops, session.instant())?;
             Ok(command("ALTER TABLE"))
         }
         Statement::DropTable {
@@ -342,7 +342,7 @@ fn session_function(name: &str, db: &Database, session: &Session) -> Result<Valu
             .find(|s| db.schema(s).is_some())
             .map_or(Value::Null, |s| Value::Text(s.clone()))),
         "current_database" => Ok(Value::Text(session.database().to_owned())),
-        "now" | "current_timestamp" => Ok(Value::TimestampTz(session.instante())),
+        "now" | "current_timestamp" => Ok(Value::TimestampTz(session.instant())),
         other => Err(undefined_function(other)),
     }
 }
@@ -361,25 +361,25 @@ pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Ve
     let db = session.visible(db);
     // Com derivada, as colunas vêm da forma estática: nada é executado, então o `$n` ainda sem
     // valor não atrapalha.
-    if let Some(forma) = derivada::estatica(stmt, db, session)?
-        && let Statement::Select(s) = &forma.stmt
+    if let Some(shape) = derived::static_value(stmt, db, session)?
+        && let Statement::Select(s) = &shape.stmt
     {
-        return derivada::metas_de(s, &forma.tabelas, db, session);
+        return derived::goals_of(s, &shape.tables, db, session);
     }
     match stmt {
         Statement::Select(select) if !select.joins.is_empty() => {
-            let (resolvida, juncao) = join::resolver_consulta(select, db, session)?;
-            check_select(&resolvida, Some(&juncao.vista))?;
-            Ok(projection(&resolvida, Some(&juncao.vista))?.0)
+            let (resolved, join) = join::resolve_query(select, db, session)?;
+            check_select(&resolved, Some(&join.vista))?;
+            Ok(projection(&resolved, Some(&join.vista))?.0)
         }
         Statement::Select(select) => {
-            let origem = match &select.from {
+            let origin = match &select.from {
                 Some(name) => {
                     Some(db.table_to_read(name, session.search_path(), session.database())?)
                 }
                 None => None,
             };
-            let table = origem.as_deref();
+            let table = origin.as_deref();
             check_select(select, table)?;
             Ok(projection(select, table)?.0)
         }
@@ -411,8 +411,8 @@ pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Ve
         }
         Statement::Returning { stmt, items } => {
             describe(db, session, stmt)?;
-            let nome = stmt.write_table().ok_or_else(sem_tabela_de_escrita)?;
-            let t = db.table(nome, session.search_path())?;
+            let name = stmt.write_table().ok_or_else(without_write_table)?;
+            let t = db.table(name, session.search_path())?;
             Ok(projection_of(items, Some(t))?.0)
         }
         _ => Ok(Vec::new()),
@@ -439,10 +439,10 @@ fn check_duplicate_columns(columns: &[Column]) -> Result<()> {
     Ok(())
 }
 
-/// INSERT. Devolve quantas linhas entraram e, se `retorno`, as próprias linhas (para RETURNING).
+/// INSERT. Devolve quantas linhas entraram e, se `returning`, as próprias linhas (para RETURNING).
 /// Avalia as expressões de cada linha antes de qualquer escrita. `None` marca `DEFAULT`: o valor
 /// da coluna sai do padrão, se houver.
-fn avaliar_linhas(rows: &[Vec<Expr>]) -> Result<Vec<Vec<Option<Value>>>> {
+fn evaluate_rows(rows: &[Vec<Expr>]) -> Result<Vec<Vec<Option<Value>>>> {
     rows.iter()
         .map(|row| {
             row.iter()
@@ -456,18 +456,18 @@ fn avaliar_linhas(rows: &[Vec<Expr>]) -> Result<Vec<Vec<Option<Value>>>> {
 }
 
 /// Dados de um INSERT com `ON CONFLICT`, resolvidos uma vez antes da primeira linha.
-struct ContextoConflito {
+struct ConflictContext {
     targets: Vec<usize>,
     /// Colunas do árbitro; `None` quando não há alvo (só com `DO NOTHING`).
-    arbitro: Option<Vec<usize>>,
-    fazer_nada: bool,
+    arbiter: Option<Vec<usize>>,
+    do_nothing: bool,
     sets: Vec<(usize, Expr)>,
-    colunas: Vec<Column>,
+    columns: Vec<Column>,
     /// Colunas da tabela seguidas das `excluded.<coluna>`, para avaliar o `SET`.
-    combinadas: Vec<Column>,
-    nome_tabela: String,
-    chave_filha: (String, String),
-    referentes: Vec<(String, String, ChaveEstrangeira)>,
+    combined_rows: Vec<Column>,
+    table_name: String,
+    child_key: (String, String),
+    referencing: Vec<(String, String, ForeignKey)>,
 }
 
 fn insert(
@@ -476,45 +476,49 @@ fn insert(
     table_name: &TableName,
     columns: Option<&[String]>,
     rows: Vec<Vec<Expr>>,
-    conflito: Option<&OnConflict>,
-    retorno: bool,
+    conflict: Option<&OnConflict>,
+    return_value: bool,
 ) -> Result<(usize, Vec<Vec<Value>>)> {
     let path = session.search_path();
-    let rows = avaliar_linhas(&rows)?;
-    if let Some(conflito) = conflito {
-        return insert_com_conflito(db, session, table_name, columns, rows, conflito, retorno);
+    let rows = evaluate_rows(&rows)?;
+    if let Some(conflict) = conflict {
+        return insert_with_conflict(
+            db,
+            session,
+            table_name,
+            columns,
+            rows,
+            conflict,
+            return_value,
+        );
     }
 
     let table = db.table(table_name, path)?;
-    let chave_filha = db.locate(table_name, path)?;
+    let child_key = db.locate(table_name, path)?;
     let targets = insert_targets(table, columns, &rows)?;
     // Como no Postgres, o contador de `serial` avança mesmo quando o INSERT falha.
     let mut serials: Vec<Option<i64>> = table.columns.iter().map(|c| c.serial_next).collect();
     let mut built: Vec<Vec<Value>> = Vec::with_capacity(rows.len());
     // Chaves já aceitas neste mesmo comando, ainda fora do índice.
-    let mut pendentes: HashSet<IndexKey> = HashSet::new();
+    let mut pending: HashSet<IndexKey> = HashSet::new();
     // Chaves únicas já aceitas neste comando, uma coleção por índice único.
-    let mut pendentes_unicos: Vec<HashSet<Vec<IndexKey>>> =
+    let mut pending_unique: Vec<HashSet<Vec<IndexKey>>> =
         vec![HashSet::new(); table.indexes().iter().filter(|i| i.unique).count()];
     let mut failure = None;
     for values in rows {
-        match build_row(table, &targets, values, &mut serials, session.instante()) {
-            Ok(row) => match check_primary_key(table, &pendentes, &row) {
-                Ok(key) => match check_unique_indexes(table, &pendentes_unicos, &row) {
-                    Ok(chaves) => {
-                        if let Err(e) = check_fks_linha(
-                            db,
-                            table,
-                            (&chave_filha.0, &chave_filha.1),
-                            &row,
-                            &built,
-                        ) {
+        match build_row(table, &targets, values, &mut serials, session.instant()) {
+            Ok(row) => match check_primary_key(table, &pending, &row) {
+                Ok(key) => match check_unique_indexes(table, &pending_unique, &row) {
+                    Ok(keys) => {
+                        if let Err(e) =
+                            check_fks_row(db, table, (&child_key.0, &child_key.1), &row, &built)
+                        {
                             failure = Some(e);
                             break;
                         }
-                        pendentes.extend(key);
-                        for (set, chave) in pendentes_unicos.iter_mut().zip(chaves) {
-                            set.extend(chave);
+                        pending.extend(key);
+                        for (set, key) in pending_unique.iter_mut().zip(keys) {
+                            set.extend(key);
                         }
                         built.push(row);
                     }
@@ -542,27 +546,31 @@ fn insert(
         return Err(e);
     }
     let n = built.len();
-    let linhas = if retorno { built.clone() } else { Vec::new() };
+    let rows = if return_value {
+        built.clone()
+    } else {
+        Vec::new()
+    };
     target.append(built);
-    Ok((n, linhas))
+    Ok((n, rows))
 }
 
 /// INSERT com `ON CONFLICT`. Aplica linha a linha sobre a própria tabela, como o Postgres. Se
 /// qualquer linha falha, a tabela volta ao estado anterior; o contador de `serial` não volta.
-fn insert_com_conflito(
+fn insert_with_conflict(
     db: &mut Database,
     session: &Session,
     table_name: &TableName,
     columns: Option<&[String]>,
     rows: Vec<Vec<Option<Value>>>,
-    conflito: &OnConflict,
-    retorno: bool,
+    conflict: &OnConflict,
+    return_value: bool,
 ) -> Result<(usize, Vec<Vec<Value>>)> {
     let path = session.search_path();
     let ctx = {
         let table = db.table(table_name, path)?;
         let targets = insert_targets(table, columns, &rows)?;
-        let (arbitro, fazer_nada, sets) = match (&conflito.target, &conflito.action) {
+        let (arbiter, do_nothing, sets) = match (&conflict.target, &conflict.action) {
             (None, ConflictAction::DoUpdate(_)) => {
                 return Err(Error::new(
                     sqlstate::SYNTAX_ERROR,
@@ -570,160 +578,164 @@ fn insert_com_conflito(
                 ));
             }
             (None, ConflictAction::DoNothing) => (None, true, Vec::new()),
-            (Some(nomes), acao) => {
-                let idx = colunas_do_alvo(table, nomes)?;
-                let sets = match acao {
+            (Some(names), fk_action) => {
+                let idx = columns_of_target(table, names)?;
+                let sets = match fk_action {
                     ConflictAction::DoNothing => Vec::new(),
-                    ConflictAction::DoUpdate(atribuicoes) => atribuicoes
+                    ConflictAction::DoUpdate(assignments) => assignments
                         .iter()
                         .map(|(c, e)| resolve_set(table, c, e))
                         .collect::<Result<Vec<_>>>()?,
                 };
-                (Some(idx), matches!(acao, ConflictAction::DoNothing), sets)
+                (
+                    Some(idx),
+                    matches!(fk_action, ConflictAction::DoNothing),
+                    sets,
+                )
             }
         };
-        let chave_filha = db.locate(table_name, path)?;
-        let referentes = db.referencias_a(&chave_filha.0, &chave_filha.1);
-        ContextoConflito {
+        let child_key = db.locate(table_name, path)?;
+        let referencing = db.foreign_keys_to(&child_key.0, &child_key.1);
+        ConflictContext {
             targets,
-            arbitro,
-            fazer_nada,
+            arbiter,
+            do_nothing,
             sets,
-            colunas: table.columns.clone(),
-            combinadas: colunas_combinadas(&table.columns),
-            nome_tabela: table.name.clone(),
-            chave_filha,
-            referentes,
+            columns: table.columns.clone(),
+            combined_rows: combined_columns(&table.columns),
+            table_name: table.name.clone(),
+            child_key,
+            referencing,
         }
     };
     let original = db.table(table_name, path)?.clone();
     let mut serials: Vec<Option<i64>> = original.columns.iter().map(|c| c.serial_next).collect();
-    let resultado = aplicar_com_conflito(
+    let result = apply_with_conflict(
         db,
         table_name,
         path,
         &ctx,
         rows,
         &mut serials,
-        session.instante(),
-        retorno,
+        session.instant(),
+        return_value,
     );
-    let alvo = db.table_mut(table_name, path)?;
-    if resultado.is_err() {
-        *alvo = original;
+    let target = db.table_mut(table_name, path)?;
+    if result.is_err() {
+        *target = original;
     }
-    for (col, next) in alvo.columns.iter_mut().zip(serials) {
+    for (col, next) in target.columns.iter_mut().zip(serials) {
         col.serial_next = next;
     }
-    resultado
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
-fn aplicar_com_conflito(
+fn apply_with_conflict(
     db: &mut Database,
     table_name: &TableName,
     path: &[String],
-    ctx: &ContextoConflito,
+    ctx: &ConflictContext,
     rows: Vec<Vec<Option<Value>>>,
     serials: &mut [Option<i64>],
-    instante: i64,
-    retorno: bool,
+    instant: i64,
+    return_value: bool,
 ) -> Result<(usize, Vec<Vec<Value>>)> {
-    let chave = (ctx.chave_filha.0.as_str(), ctx.chave_filha.1.as_str());
+    let key = (ctx.child_key.0.as_str(), ctx.child_key.1.as_str());
     let mut n = 0;
-    let mut afetadas = Vec::new();
+    let mut affected = Vec::new();
     // Posições já inseridas ou atualizadas neste comando: tocar de novo é erro (`21000`).
-    let mut tocadas: HashSet<usize> = HashSet::new();
-    for valores in rows {
+    let mut touched: HashSet<usize> = HashSet::new();
+    for values in rows {
         let row = build_row(
             db.table(table_name, path)?,
             &ctx.targets,
-            valores,
+            values,
             serials,
-            instante,
+            instant,
         )?;
         let table = db.table(table_name, path)?;
-        let existente = match &ctx.arbitro {
+        let existing = match &ctx.arbiter {
             Some(cols) => {
                 let v: Vec<Value> = cols.iter().map(|&c| row[c].clone()).collect();
                 if v.iter().any(Value::is_null) {
                     None
                 } else {
-                    table.posicao_de(cols, &v)
+                    table.position_of(cols, &v)
                 }
             }
-            None => table.posicao_qualquer(&row),
+            None => table.any_position(&row),
         };
-        match existente {
+        match existing {
             None => {
-                check_fks_linha(db, table, chave, &row, &[])?;
+                check_fks_row(db, table, key, &row, &[])?;
                 check_primary_key(table, &HashSet::new(), &row)?;
-                let vazios =
+                let empty =
                     vec![HashSet::new(); table.indexes().iter().filter(|i| i.unique).count()];
-                check_unique_indexes(table, &vazios, &row)?;
+                check_unique_indexes(table, &empty, &row)?;
                 let pos = table.rows().len();
                 db.table_mut(table_name, path)?.append(vec![row.clone()]);
-                tocadas.insert(pos);
+                touched.insert(pos);
                 n += 1;
-                if retorno {
-                    afetadas.push(row);
+                if return_value {
+                    affected.push(row);
                 }
             }
-            Some(_) if ctx.fazer_nada => {}
+            Some(_) if ctx.do_nothing => {}
             Some(pos) => {
-                if tocadas.contains(&pos) {
+                if touched.contains(&pos) {
                     return Err(Error::new(
                         sqlstate::CARDINALITY_VIOLATION,
                         "ON CONFLICT DO UPDATE command cannot affect row a second time",
                     ));
                 }
-                let antiga = table.rows()[pos].clone();
-                let nova = nova_linha(&antiga, &row, ctx)?;
-                let novas = vec![(pos, nova.clone())];
-                check_updated_keys(table, &novas)?;
-                check_updated_unique(table, &novas)?;
-                check_fks_linha(db, table, chave, &nova, &[])?;
-                check_chave_pai_atualizada(db, &ctx.referentes, &antiga, &nova)?;
-                db.table_mut(table_name, path)?.replace(novas);
-                tocadas.insert(pos);
+                let old = table.rows()[pos].clone();
+                let new_item = new_row(&old, &row, ctx)?;
+                let new_rows = vec![(pos, new_item.clone())];
+                check_updated_keys(table, &new_rows)?;
+                check_updated_unique(table, &new_rows)?;
+                check_fks_row(db, table, key, &new_item, &[])?;
+                check_parent_key_updated(db, &ctx.referencing, &old, &new_item)?;
+                db.table_mut(table_name, path)?.replace(new_rows);
+                touched.insert(pos);
                 n += 1;
-                if retorno {
-                    afetadas.push(nova);
+                if return_value {
+                    affected.push(new_item);
                 }
             }
         }
     }
-    Ok((n, afetadas))
+    Ok((n, affected))
 }
 
 /// Linha que o `DO UPDATE SET` produz: as expressões leem a linha existente e a proposta.
-fn nova_linha(antiga: &[Value], proposta: &[Value], ctx: &ContextoConflito) -> Result<Vec<Value>> {
-    let mut combinada = antiga.to_vec();
-    combinada.extend_from_slice(proposta);
-    let mut nova = antiga.to_vec();
-    for (alvo, e) in &ctx.sets {
-        let v = eval(e, &combinada, &ctx.combinadas)?;
-        nova[*alvo] = assign_value(&ctx.colunas[*alvo], &ctx.nome_tabela, v)?;
+fn new_row(old: &[Value], proposed: &[Value], ctx: &ConflictContext) -> Result<Vec<Value>> {
+    let mut combined = old.to_vec();
+    combined.extend_from_slice(proposed);
+    let mut new_item = old.to_vec();
+    for (target, e) in &ctx.sets {
+        let v = eval(e, &combined, &ctx.combined_rows)?;
+        new_item[*target] = assign_value(&ctx.columns[*target], &ctx.table_name, v)?;
     }
-    Ok(nova)
+    Ok(new_item)
 }
 
-fn colunas_combinadas(colunas: &[Column]) -> Vec<Column> {
-    let mut out = colunas.to_vec();
-    out.extend(colunas.iter().map(|c| {
-        let mut excluida = c.clone();
-        excluida.name = format!("excluded.{}", c.name);
-        excluida
+fn combined_columns(columns: &[Column]) -> Vec<Column> {
+    let mut out = columns.to_vec();
+    out.extend(columns.iter().map(|c| {
+        let mut deleted = c.clone();
+        deleted.name = format!("excluded.{}", c.name);
+        deleted
     }));
     out
 }
 
-fn resolve_set(table: &Table, coluna: &str, e: &Expr) -> Result<(usize, Expr)> {
-    let i = table.column_index(coluna).ok_or_else(|| {
+fn resolve_set(table: &Table, column: &str, e: &Expr) -> Result<(usize, Expr)> {
+    let i = table.column_index(column).ok_or_else(|| {
         Error::new(
             sqlstate::UNDEFINED_COLUMN,
             format!(
-                "column \"{coluna}\" of relation \"{}\" does not exist",
+                "column \"{column}\" of relation \"{}\" does not exist",
                 table.name
             ),
         )
@@ -732,8 +744,8 @@ fn resolve_set(table: &Table, coluna: &str, e: &Expr) -> Result<(usize, Expr)> {
 }
 
 /// Colunas do alvo de `ON CONFLICT`. Precisa casar com uma chave única, como no Postgres.
-fn colunas_do_alvo(table: &Table, nomes: &[String]) -> Result<Vec<usize>> {
-    let idx = nomes
+fn columns_of_target(table: &Table, names: &[String]) -> Result<Vec<usize>> {
+    let idx = names
         .iter()
         .map(|n| {
             table.column_index(n).ok_or_else(|| {
@@ -744,7 +756,7 @@ fn colunas_do_alvo(table: &Table, nomes: &[String]) -> Result<Vec<usize>> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    if !table.tem_unicidade(&idx) {
+    if !table.has_unique(&idx) {
         return Err(Error::new(
             sqlstate::INVALID_COLUMN_REFERENCE,
             "there is no unique or exclusion constraint matching the ON CONFLICT specification",
@@ -754,32 +766,32 @@ fn colunas_do_alvo(table: &Table, nomes: &[String]) -> Result<Vec<usize>> {
 }
 
 /// Apaga as linhas que casam com o filtro. Devolve quantas foram apagadas.
-/// DELETE. Devolve quantas linhas saíram e, se `retorno`, as linhas apagadas.
+/// DELETE. Devolve quantas linhas saíram e, se `returning`, as linhas apagadas.
 fn delete(
     db: &mut Database,
     session: &Session,
     table_name: &TableName,
     filter: Option<&Expr>,
-    retorno: bool,
+    return_value: bool,
 ) -> Result<(usize, Vec<Vec<Value>>)> {
     let path = session.search_path();
     let table = db.table(table_name, path)?;
     check_delete(table, filter)?;
-    let posicoes = matching_positions(table, filter)?;
-    let n = posicoes.len();
-    let linhas = if retorno {
-        posicoes.iter().map(|&p| table.rows()[p].clone()).collect()
+    let positions = matching_positions(table, filter)?;
+    let n = positions.len();
+    let rows = if return_value {
+        positions.iter().map(|&p| table.rows()[p].clone()).collect()
     } else {
         Vec::new()
     };
-    let alvo = db.locate(table_name, path)?;
-    apagar_com_fks(db, alvo, posicoes)?;
-    Ok((n, linhas))
+    let target = db.locate(table_name, path)?;
+    delete_with_fks(db, target, positions)?;
+    Ok((n, rows))
 }
 
 /// Atualiza as linhas que casam com o filtro. Em duas fases: primeiro calcula e valida tudo
 /// sem tocar na tabela; só depois grava. Uma falha no meio não altera nenhuma linha.
-/// UPDATE. Devolve quantas linhas mudaram e, se `retorno`, as linhas com os valores novos.
+/// UPDATE. Devolve quantas linhas mudaram e, se `returning`, as linhas com os valores novos.
 fn update(
     db: &mut Database,
     session: &Session,
@@ -787,65 +799,65 @@ fn update(
     assignments: &[(String, Expr)],
     filter: Option<&Expr>,
     from: Option<&Join>,
-    retorno: bool,
+    return_value: bool,
 ) -> Result<(usize, Vec<Vec<Value>>)> {
-    if let Some(origem) = from {
-        return update_com_origem(
+    if let Some(origin) = from {
+        return update_with_origin(
             db,
             session,
             table_name,
             assignments,
             filter,
-            origem,
-            retorno,
+            origin,
+            return_value,
         );
     }
     let path = session.search_path();
     let table = db.table(table_name, path)?;
 
     // Checagem estática: colunas, valores e WHERE, antes de ler qualquer linha.
-    let alvos = check_update(table, assignments, filter)?;
+    let targets = check_update(table, assignments, filter)?;
 
     // Fase 1: calcular as linhas novas. O contador de `serial` avança mesmo se algo falhar,
     // como no INSERT, então ele é gravado de volta nos dois casos.
-    let posicoes = matching_positions(table, filter)?;
+    let positions = matching_positions(table, filter)?;
     let mut serials: Vec<Option<i64>> = table.columns.iter().map(|c| c.serial_next).collect();
-    let novas = plan_updates(
+    let new_rows = plan_updates(
         table,
-        &alvos,
+        &targets,
         assignments,
-        &posicoes,
+        &positions,
         &mut serials,
-        session.instante(),
+        session.instant(),
     );
     let target = db.table_mut(table_name, path)?;
     for (col, next) in target.columns.iter_mut().zip(serials) {
         col.serial_next = next;
     }
-    let novas = novas?;
-    aplicar_novas(db, session, table_name, novas, retorno)
+    let new_rows = new_rows?;
+    apply_new_rows(db, session, table_name, new_rows, return_value)
 }
 
 /// `UPDATE ... FROM`. A condição e os SET são resolvidos como num SELECT com JOIN (ver
-/// `select_de_update`). Cada linha alvo é combinada com a primeira linha da fonte que casa, e a
+/// `select_of_update`). Cada linha alvo é combinada com a primeira linha da fonte que casa, e a
 /// partir daí o cálculo e as checagens são os do UPDATE simples.
-fn update_com_origem(
+fn update_with_origin(
     db: &mut Database,
     session: &Session,
     table_name: &TableName,
     assignments: &[(String, Expr)],
     filter: Option<&Expr>,
-    origem: &Join,
-    retorno: bool,
+    origin: &Join,
+    return_value: bool,
 ) -> Result<(usize, Vec<Vec<Value>>)> {
     let path = session.search_path();
-    let sel = select_de_update(table_name, assignments, filter, origem);
-    let (resolvida, juncao) = crate::join::resolver_consulta(&sel, db, session)?;
-    let vista = &juncao.vista;
+    let sel = select_of_update(table_name, assignments, filter, origin);
+    let (resolved, join) = crate::join::resolve_query(&sel, db, session)?;
+    let vista = &join.vista;
     let cols = vista.columns.as_slice();
     let target = db.table(table_name, path)?;
-    let alvos = alvos_do_update(target, assignments)?;
-    let exprs: Vec<&Expr> = resolvida
+    let targets = targets_of_update(target, assignments)?;
+    let exprs: Vec<&Expr> = resolved
         .projection
         .iter()
         .map(|item| match item {
@@ -858,87 +870,87 @@ fn update_com_origem(
             check_expr(e, Some(vista))?;
         }
     }
-    let join = &resolvida.joins[0];
+    let join = &resolved.joins[0];
     let on = join.on.as_ref();
     if let Some(c) = on {
         check_expr(c, Some(vista))?;
     }
-    let fonte = db.table_to_read(&join.table, path, session.database())?;
+    let source = db.table_to_read(&join.table, path, session.database())?;
 
     let mut serials: Vec<Option<i64>> = target.columns.iter().map(|c| c.serial_next).collect();
-    let instante = session.instante();
-    let novas = planejar_com_origem(
+    let instant = session.instant();
+    let new_rows = plan_with_origin(
         target,
-        &fonte,
+        &source,
         on,
         cols,
-        &alvos,
+        &targets,
         &exprs,
         &mut serials,
-        instante,
+        instant,
     );
     let target = db.table_mut(table_name, path)?;
     for (col, next) in target.columns.iter_mut().zip(serials) {
         col.serial_next = next;
     }
-    let novas = novas?;
-    aplicar_novas(db, session, table_name, novas, retorno)
+    let new_rows = new_rows?;
+    apply_new_rows(db, session, table_name, new_rows, return_value)
 }
 
 /// Primeira linha da fonte que casa com a condição, para cada linha alvo. Devolve as linhas novas
 /// com a posição de cada uma.
 #[allow(clippy::too_many_arguments)]
-fn planejar_com_origem(
+fn plan_with_origin(
     target: &Table,
-    fonte: &Table,
+    source: &Table,
     on: Option<&Expr>,
     cols: &[Column],
-    alvos: &[usize],
+    targets: &[usize],
     exprs: &[&Expr],
     serials: &mut [Option<i64>],
-    instante: i64,
+    instant: i64,
 ) -> Result<Vec<(usize, Vec<Value>)>> {
-    let mut novas = Vec::new();
-    let mut junta: Vec<Value> = Vec::new();
-    for (p, antiga) in target.rows().iter().enumerate() {
-        let mut casou = false;
-        for dir in fonte.rows() {
-            junta.clear();
-            junta.extend_from_slice(antiga);
-            junta.extend_from_slice(dir);
+    let mut new_rows = Vec::new();
+    let mut joined: Vec<Value> = Vec::new();
+    for (p, old) in target.rows().iter().enumerate() {
+        let mut matched = false;
+        for dir in source.rows() {
+            joined.clear();
+            joined.extend_from_slice(old);
+            joined.extend_from_slice(dir);
             let ok = match on {
                 None => true,
-                Some(c) => passes(&eval(c, &junta, cols)?),
+                Some(c) => passes(&eval(c, &joined, cols)?),
             };
             if ok {
-                casou = true;
+                matched = true;
                 break;
             }
         }
-        if !casou {
+        if !matched {
             continue;
         }
-        let mut nova = antiga.clone();
-        for (alvo, e) in alvos.iter().zip(exprs) {
-            let col = &target.columns[*alvo];
+        let mut new_item = old.clone();
+        for (dest, e) in targets.iter().zip(exprs) {
+            let col = &target.columns[*dest];
             let v = match e {
-                Expr::Default => column_default(col, &mut serials[*alvo], instante)?,
-                outra => eval(outra, &junta, cols)?,
+                Expr::Default => column_default(col, &mut serials[*dest], instant)?,
+                other => eval(other, &joined, cols)?,
             };
-            nova[*alvo] = assign_value(col, &target.name, v)?;
+            new_item[*dest] = assign_value(col, &target.name, v)?;
         }
-        novas.push((p, nova));
+        new_rows.push((p, new_item));
     }
-    Ok(novas)
+    Ok(new_rows)
 }
 
 /// SELECT equivalente ao UPDATE ... FROM: a tabela alvo juntada à fonte pela condição, com cada
 /// atribuição como item da projeção. Serve para resolver nomes com a mesma regra do JOIN.
-pub(crate) fn select_de_update(
+pub(crate) fn select_of_update(
     table_name: &TableName,
     assignments: &[(String, Expr)],
     filter: Option<&Expr>,
-    origem: &Join,
+    origin: &Join,
 ) -> Select {
     Select {
         from: Some(table_name.clone()),
@@ -946,10 +958,10 @@ pub(crate) fn select_de_update(
         from_sub: None,
         joins: vec![Join {
             kind: JoinKind::Inner,
-            table: origem.table.clone(),
-            alias: origem.alias.clone(),
+            table: origin.table.clone(),
+            alias: origin.alias.clone(),
             on: filter.cloned(),
-            sub: origem.sub.clone(),
+            sub: origin.sub.clone(),
         }],
         group_by: Vec::new(),
         having: None,
@@ -969,15 +981,15 @@ pub(crate) fn select_de_update(
 }
 
 /// Posição, na tabela, de cada coluna atribuída pelo SET.
-fn alvos_do_update(table: &Table, assignments: &[(String, Expr)]) -> Result<Vec<usize>> {
+fn targets_of_update(table: &Table, assignments: &[(String, Expr)]) -> Result<Vec<usize>> {
     assignments
         .iter()
-        .map(|(nome, _)| {
-            table.column_index(nome).ok_or_else(|| {
+        .map(|(name, _)| {
+            table.column_index(name).ok_or_else(|| {
                 Error::new(
                     sqlstate::UNDEFINED_COLUMN,
                     format!(
-                        "column \"{nome}\" of relation \"{}\" does not exist",
+                        "column \"{name}\" of relation \"{}\" does not exist",
                         table.name
                     ),
                 )
@@ -987,79 +999,77 @@ fn alvos_do_update(table: &Table, assignments: &[(String, Expr)]) -> Result<Vec<
 }
 
 /// Fase 2 do UPDATE, igual para as duas formas: confere chaves e referências, depois grava.
-fn aplicar_novas(
+fn apply_new_rows(
     db: &mut Database,
     session: &Session,
     table_name: &TableName,
-    novas: Vec<(usize, Vec<Value>)>,
-    retorno: bool,
+    new_rows: Vec<(usize, Vec<Value>)>,
+    return_value: bool,
 ) -> Result<(usize, Vec<Vec<Value>>)> {
     let path = session.search_path();
     // Fase 2: a chave é conferida ao fim do comando. Uma chave nova só conflita com linha que
     // não está sendo atualizada, ou com outra linha atualizada para a mesma chave.
     let target = db.table(table_name, path)?;
-    check_updated_keys(target, &novas)?;
-    check_updated_unique(target, &novas)?;
-    let chave_filha = db.locate(table_name, path)?;
+    check_updated_keys(target, &new_rows)?;
+    check_updated_unique(target, &new_rows)?;
+    let child_key = db.locate(table_name, path)?;
     // Quem aponta para esta tabela não muda por linha: calcula uma vez por comando.
-    let referentes = db.referencias_a(&chave_filha.0, &chave_filha.1);
-    for (pos, row) in &novas {
-        check_fks_linha(db, target, (&chave_filha.0, &chave_filha.1), row, &[])?;
-        check_chave_pai_atualizada(db, &referentes, &target.rows()[*pos], row)?;
+    let referencing = db.foreign_keys_to(&child_key.0, &child_key.1);
+    for (pos, row) in &new_rows {
+        check_fks_row(db, target, (&child_key.0, &child_key.1), row, &[])?;
+        check_parent_key_updated(db, &referencing, &target.rows()[*pos], row)?;
     }
-    let n = novas.len();
-    let linhas = if retorno {
-        novas.iter().map(|(_, row)| row.clone()).collect()
+    let n = new_rows.len();
+    let rows = if return_value {
+        new_rows.iter().map(|(_, row)| row.clone()).collect()
     } else {
         Vec::new()
     };
-    db.table_mut(table_name, path)?.replace(novas);
-    Ok((n, linhas))
+    db.table_mut(table_name, path)?.replace(new_rows);
+    Ok((n, rows))
 }
 
 /// Calcula as linhas novas. Todas as expressões de SET leem a linha antiga.
 fn plan_updates(
     table: &Table,
-    alvos: &[usize],
+    targets: &[usize],
     assignments: &[(String, Expr)],
-    posicoes: &[usize],
+    positions: &[usize],
     serials: &mut [Option<i64>],
-    instante: i64,
+    instant: i64,
 ) -> Result<Vec<(usize, Vec<Value>)>> {
     let cols = table.columns.as_slice();
-    let mut novas = Vec::with_capacity(posicoes.len());
-    for &p in posicoes {
-        let antiga = &table.rows()[p];
-        let mut nova = antiga.clone();
-        for (alvo, (_, e)) in alvos.iter().zip(assignments) {
-            let col = &table.columns[*alvo];
+    let mut new_rows = Vec::with_capacity(positions.len());
+    for &p in positions {
+        let old = &table.rows()[p];
+        let mut new_item = old.clone();
+        for (target, (_, e)) in targets.iter().zip(assignments) {
+            let col = &table.columns[*target];
             let v = match e {
-                Expr::Default => column_default(col, &mut serials[*alvo], instante)?,
-                outra => eval(outra, antiga, cols)?,
+                Expr::Default => column_default(col, &mut serials[*target], instant)?,
+                other => eval(other, old, cols)?,
             };
-            nova[*alvo] = assign_value(col, &table.name, v)?;
+            new_item[*target] = assign_value(col, &table.name, v)?;
         }
-        novas.push((p, nova));
+        new_rows.push((p, new_item));
     }
-    Ok(novas)
+    Ok(new_rows)
 }
 
 /// Chave primária depois do UPDATE: duas linhas com a mesma chave nova dão 23505, e uma chave
 /// nova que já existe em outra linha, que não está sendo atualizada, também.
-fn check_updated_keys(table: &Table, novas: &[(usize, Vec<Value>)]) -> Result<()> {
+fn check_updated_keys(table: &Table, new_rows: &[(usize, Vec<Value>)]) -> Result<()> {
     let Some(col) = table.pk_column() else {
         return Ok(());
     };
-    let atualizadas: HashSet<usize> = novas.iter().map(|(p, _)| *p).collect();
-    let mut chaves = HashSet::new();
-    for (_, row) in novas {
+    let updated: HashSet<usize> = new_rows.iter().map(|(p, _)| *p).collect();
+    let mut keys = HashSet::new();
+    for (_, row) in new_rows {
         let Some(key) = IndexKey::stored(&row[col]) else {
             continue;
         };
-        let ocupada_fora = table
-            .pk_lookup(&key)
-            .is_some_and(|q| !atualizadas.contains(&q));
-        if ocupada_fora || !chaves.insert(key) {
+        let occupied_outside = table.pk_lookup(&key).is_some_and(|q| !updated.contains(&q));
+        if occupied_outside || !keys.insert(key) {
             return Err(Error::new(
                 sqlstate::UNIQUE_VIOLATION,
                 format!(
@@ -1073,16 +1083,16 @@ fn check_updated_keys(table: &Table, novas: &[(usize, Vec<Value>)]) -> Result<()
 }
 
 /// Índices únicos depois do UPDATE: a mesma regra da chave primária, aplicada a cada índice.
-fn check_updated_unique(table: &Table, novas: &[(usize, Vec<Value>)]) -> Result<()> {
-    let atualizadas: HashSet<usize> = novas.iter().map(|(p, _)| *p).collect();
+fn check_updated_unique(table: &Table, new_rows: &[(usize, Vec<Value>)]) -> Result<()> {
+    let updated: HashSet<usize> = new_rows.iter().map(|(p, _)| *p).collect();
     for idx in table.indexes().iter().filter(|i| i.unique) {
-        let mut chaves = HashSet::new();
-        for (_, row) in novas {
+        let mut keys = HashSet::new();
+        for (_, row) in new_rows {
             let Some(key) = idx.key_of(row) else {
                 continue;
             };
-            let ocupada_fora = idx.holds(&key).is_some_and(|q| !atualizadas.contains(&q));
-            if ocupada_fora || !chaves.insert(key) {
+            let occupied_outside = idx.holds(&key).is_some_and(|q| !updated.contains(&q));
+            if occupied_outside || !keys.insert(key) {
                 return Err(unique_violation(&idx.name));
             }
         }
@@ -1090,31 +1100,31 @@ fn check_updated_unique(table: &Table, novas: &[(usize, Vec<Value>)]) -> Result<
     Ok(())
 }
 
-fn unique_violation(nome: &str) -> Error {
+fn unique_violation(name: &str) -> Error {
     Error::new(
         sqlstate::UNIQUE_VIOLATION,
-        format!("duplicate key value violates unique constraint \"{nome}\""),
+        format!("duplicate key value violates unique constraint \"{name}\""),
     )
 }
 
 /// Chaves únicas da linha, uma por índice único (`None` quando a linha tem NULL). Falha se a
-/// chave já existe na tabela ou entre as linhas anteriores do mesmo comando (`pendentes`).
+/// chave já existe na tabela ou entre as linhas anteriores do mesmo comando (`pending`).
 fn check_unique_indexes(
     table: &Table,
-    pendentes: &[HashSet<Vec<IndexKey>>],
+    pending: &[HashSet<Vec<IndexKey>>],
     row: &[Value],
 ) -> Result<Vec<Option<Vec<IndexKey>>>> {
-    let mut chaves = Vec::with_capacity(pendentes.len());
-    for (idx, pend) in table.indexes().iter().filter(|i| i.unique).zip(pendentes) {
-        let chave = idx.key_of(row);
-        if let Some(k) = &chave
+    let mut keys = Vec::with_capacity(pending.len());
+    for (idx, pend) in table.indexes().iter().filter(|i| i.unique).zip(pending) {
+        let key = idx.key_of(row);
+        if let Some(k) = &key
             && (idx.holds(k).is_some() || pend.contains(k))
         {
             return Err(unique_violation(&idx.name));
         }
-        chaves.push(chave);
+        keys.push(key);
     }
-    Ok(chaves)
+    Ok(keys)
 }
 
 /// Checagem estática de DELETE: o WHERE precisa ser booleano.
@@ -1131,17 +1141,17 @@ fn check_update(
     assignments: &[(String, Expr)],
     filter: Option<&Expr>,
 ) -> Result<Vec<usize>> {
-    let alvos = alvos_do_update(table, assignments)?;
+    let targets = targets_of_update(table, assignments)?;
     for (_, e) in assignments {
         if !matches!(e, Expr::Default) {
             check_expr(e, Some(table))?;
         }
     }
     check_delete(table, filter)?;
-    Ok(alvos)
+    Ok(targets)
 }
 
-fn sem_tabela_de_escrita() -> Error {
+fn without_write_table() -> Error {
     Error::new(
         sqlstate::FEATURE_NOT_SUPPORTED,
         "RETURNING só existe em INSERT, UPDATE e DELETE",
@@ -1164,11 +1174,11 @@ fn returning(
             "aggregate functions are not allowed in RETURNING",
         ));
     }
-    let nome = stmt
+    let name = stmt
         .write_table()
         .cloned()
-        .ok_or_else(sem_tabela_de_escrita)?;
-    let (tag, linhas) = match stmt {
+        .ok_or_else(without_write_table)?;
+    let (tag, rows) = match stmt {
         Statement::Insert {
             table,
             columns,
@@ -1207,21 +1217,21 @@ fn returning(
             let (n, l) = delete(db, session, &table, filter.as_ref(), true)?;
             (format!("DELETE {n}"), l)
         }
-        _ => return Err(sem_tabela_de_escrita()),
+        _ => return Err(without_write_table()),
     };
-    let table = db.table(&nome, session.search_path())?;
+    let table = db.table(&name, session.search_path())?;
     let (metas, exprs) = projection_of(items, Some(table))?;
-    let mut rows = Vec::with_capacity(linhas.len());
-    for row in &linhas {
+    let mut out_rows = Vec::with_capacity(rows.len());
+    for row in &rows {
         let mut out = Vec::with_capacity(exprs.len());
         for e in &exprs {
             out.push(eval(e, row, &table.columns)?);
         }
-        rows.push(out);
+        out_rows.push(out);
     }
     Ok(QueryResult {
         columns: metas,
-        rows,
+        rows: out_rows,
         command_tag: tag,
     })
 }
@@ -1229,9 +1239,9 @@ fn returning(
 /// Posições das linhas que passam no filtro, em ordem. Usa o índice quando ele responde.
 fn matching_positions(table: &Table, filter: Option<&Expr>) -> Result<Vec<usize>> {
     let cols = table.columns.as_slice();
-    let candidatas = candidates(table, filter).unwrap_or_else(|| (0..table.rows().len()).collect());
+    let candidates = candidates(table, filter).unwrap_or_else(|| (0..table.rows().len()).collect());
     let mut out = Vec::new();
-    for p in candidatas {
+    for p in candidates {
         let row = &table.rows()[p];
         let keep = match filter {
             None => true,
@@ -1296,7 +1306,7 @@ fn build_row(
     targets: &[usize],
     values: Vec<Option<Value>>,
     serials: &mut [Option<i64>],
-    instante: i64,
+    instant: i64,
 ) -> Result<Vec<Value>> {
     let mut given: Vec<Option<Value>> = vec![None; table.columns.len()];
     for (target, value) in targets.iter().zip(values) {
@@ -1306,7 +1316,7 @@ fn build_row(
     for (i, (col, value)) in table.columns.iter().zip(given).enumerate() {
         let value = match value {
             Some(v) => v,
-            None => column_default(col, &mut serials[i], instante)?,
+            None => column_default(col, &mut serials[i], instant)?,
         };
         row.push(assign_value(col, &table.name, value)?);
     }
@@ -1314,7 +1324,7 @@ fn build_row(
 }
 
 /// Valor de uma coluna sem valor explícito: o próximo `serial`, o padrão, ou NULL.
-fn column_default(col: &Column, serial: &mut Option<i64>, instante: i64) -> Result<Value> {
+fn column_default(col: &Column, serial: &mut Option<i64>, instant: i64) -> Result<Value> {
     match serial {
         // Como antes: o contador avança mesmo se a coerção falhar.
         Some(next) => {
@@ -1324,8 +1334,8 @@ fn column_default(col: &Column, serial: &mut Option<i64>, instante: i64) -> Resu
         }
         None => match &col.default {
             None => Ok(Value::Null),
-            Some(ColumnDefault::Valor(v)) => Ok(v.clone()),
-            Some(ColumnDefault::Agora) => agora_para(col.ty, instante),
+            Some(ColumnDefault::Literal(v)) => Ok(v.clone()),
+            Some(ColumnDefault::Agora) => now_for(col.ty, instant),
         },
     }
 }
@@ -1386,11 +1396,11 @@ fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<Quer
     if !select.joins.is_empty() {
         return select_join_rows(db, session, select);
     }
-    let origem = match &select.from {
+    let origin = match &select.from {
         Some(name) => Some(db.table_to_read(name, session.search_path(), session.database())?),
         None => None,
     };
-    let table = origem.as_deref();
+    let table = origin.as_deref();
     let empty_cols: &[Column] = &[];
     let cols = table.map_or(empty_cols, |t| t.columns.as_slice());
 
@@ -1401,33 +1411,33 @@ fn select_rows(db: &Database, session: &Session, select: &Select) -> Result<Quer
     let unit_row: Vec<Vec<Value>> = vec![Vec::new()];
     let source: Vec<&Vec<Value>> = match table {
         Some(t) => match candidates(t, select.filter.as_ref()) {
-            Some(posicoes) => posicoes.into_iter().map(|p| &t.rows()[p]).collect(),
+            Some(positions) => positions.into_iter().map(|p| &t.rows()[p]).collect(),
             None => t.rows().iter().collect(),
         },
         None => unit_row.iter().collect(),
     };
 
     // 1. Filtro (WHERE).
-    let selected = filtrar(select, source, cols)?;
-    concluir(select, table, cols, selected)
+    let selected = filter_rows(select, source, cols)?;
+    finish(select, table, cols, selected)
 }
 
 /// SELECT com JOIN: resolve os nomes, junta as linhas e segue pelo caminho comum.
 fn select_join_rows(db: &Database, session: &Session, select: &Select) -> Result<QueryResult> {
-    let (resolvida, juncao) = join::resolver_consulta(select, db, session)?;
-    check_select(&resolvida, Some(&juncao.vista))?;
+    let (resolved, join) = join::resolve_query(select, db, session)?;
+    check_select(&resolved, Some(&join.vista))?;
     // Predicados de uma só fonte filtram a fonte antes do join; o resto fica no WHERE.
-    let (pre, resto) = join::empurrar_filtro(&resolvida, &juncao);
-    let linhas = join::linhas_juntadas(&resolvida, &juncao, db, session, &pre)?;
-    let mut resolvida = resolvida;
-    resolvida.filter = resto;
-    let cols = juncao.vista.columns.as_slice();
-    let selected = filtrar(&resolvida, linhas.iter().collect(), cols)?;
-    concluir(&resolvida, Some(&juncao.vista), cols, selected)
+    let (pre, rest) = join::push_down_filter(&resolved, &join);
+    let rows = join::joined_rows(&resolved, &join, db, session, &pre)?;
+    let mut resolved = resolved;
+    resolved.filter = rest;
+    let cols = join.vista.columns.as_slice();
+    let selected = filter_rows(&resolved, rows.iter().collect(), cols)?;
+    finish(&resolved, Some(&join.vista), cols, selected)
 }
 
 /// WHERE: mantém as linhas cuja condição é verdadeira, na ordem recebida.
-fn filtrar<'a>(
+fn filter_rows<'a>(
     select: &Select,
     source: Vec<&'a Vec<Value>>,
     cols: &[Column],
@@ -1446,7 +1456,7 @@ fn filtrar<'a>(
 }
 
 /// Depois do WHERE: agregado, ordenação, limite e projeção. Igual para tabela única e JOIN.
-fn concluir(
+fn finish(
     select: &Select,
     table: Option<&Table>,
     cols: &[Column],
@@ -1456,9 +1466,9 @@ fn concluir(
     if is_aggregate_query(select) || select.distinct.is_some() {
         let (metas, exprs) = projection(select, table)?;
         return if is_aggregate_query(select) {
-            group::concluir_agrupado(select, table, metas, exprs, cols, selected)
+            group::finish_grouped(select, table, metas, exprs, cols, selected)
         } else {
-            group::concluir_linhas(select, metas, exprs, cols, selected)
+            group::finish_rows(select, metas, exprs, cols, selected)
         };
     }
 
@@ -1507,21 +1517,21 @@ fn concluir(
 
 /// Prepara um statement para a execução: resolve JOIN e funções (com a coerção de literais, que
 /// precisa dos nomes resolvidos) e troca as subconsultas de `IN` pelos seus valores.
-fn preparar(stmt: Statement, db: &Database, session: &Session) -> Result<Statement> {
+fn prepare_fn(stmt: Statement, db: &Database, session: &Session) -> Result<Statement> {
     let stmt = join::resolver_stmt(stmt, db, session)?;
     let mut stmt = resolve_functions(stmt, db, session)?;
-    aplicar_fuso(&mut stmt, session.fuso());
-    let mut erro = None;
+    apply_tz(&mut stmt, session.tz());
+    let mut error = None;
     for_each_expr_mut(&mut stmt, &mut |top| {
         visit_mut(top, &mut |e| {
-            if erro.is_none()
-                && let Err(err) = materializar_in(e, db, session)
+            if error.is_none()
+                && let Err(err) = materialize_in(e, db, session)
             {
-                erro = Some(err);
+                error = Some(err);
             }
         });
     });
-    match erro {
+    match error {
         Some(err) => Err(err),
         None => Ok(stmt),
     }
@@ -1529,45 +1539,45 @@ fn preparar(stmt: Statement, db: &Database, session: &Session) -> Result<Stateme
 
 /// Acrescenta o fuso da sessão como terceiro argumento de `date_part` e `date_trunc`. A
 /// avaliação não vê a sessão, então o fuso vai no próprio plano.
-fn aplicar_fuso(stmt: &mut Statement, fuso: chrono_tz::Tz) {
+fn apply_tz(stmt: &mut Statement, tz: chrono_tz::Tz) {
     match stmt {
-        Statement::Select(s) => fuso_em_select(s, fuso),
+        Statement::Select(s) => tz_in_select(s, tz),
         Statement::Returning {
-            stmt: interno,
+            stmt: internal,
             items,
         } => {
-            aplicar_fuso(interno, fuso);
+            apply_tz(internal, tz);
             for item in items {
                 if let SelectItem::Expr { expr, .. } = item {
-                    fuso_em_expr(expr, fuso);
+                    tz_in_expr(expr, tz);
                 }
             }
         }
-        outro => for_each_expr_mut(outro, &mut |e| fuso_em_expr(e, fuso)),
+        other => for_each_expr_mut(other, &mut |e| tz_in_expr(e, tz)),
     }
 }
 
-fn fuso_em_select(s: &mut Select, fuso: chrono_tz::Tz) {
-    for_each_root_mut(s, &mut |e| fuso_em_expr(e, fuso));
+fn tz_in_select(s: &mut Select, tz: chrono_tz::Tz) {
+    for_each_root_mut(s, &mut |e| tz_in_expr(e, tz));
 }
 
-fn fuso_em_expr(e: &mut Expr, fuso: chrono_tz::Tz) {
+fn tz_in_expr(e: &mut Expr, tz: chrono_tz::Tz) {
     visit_mut(e, &mut |n| match n {
         Expr::Call { name, args }
             if matches!(&**name, "date_part" | "date_trunc") && args.len() == 2 =>
         {
-            let mut novos: Vec<Expr> = args.to_vec();
-            novos.push(Expr::Literal(Value::Text(fuso.name().to_owned())));
-            *args = novos.into_boxed_slice();
+            let mut new_items: Vec<Expr> = args.to_vec();
+            new_items.push(Expr::Literal(Value::Text(tz.name().to_owned())));
+            *args = new_items.into_boxed_slice();
         }
-        Expr::InSubquery { select, .. } => fuso_em_select(select, fuso),
+        Expr::InSubquery { select, .. } => tz_in_select(select, tz),
         _ => {}
     });
 }
 
 /// `expr [NOT] IN (SELECT ...)` vira `InList`, com os valores da subconsulta, que roda uma vez
 /// (não é correlacionada).
-fn materializar_in(e: &mut Expr, db: &Database, session: &Session) -> Result<()> {
+fn materialize_in(e: &mut Expr, db: &Database, session: &Session) -> Result<()> {
     let Expr::InSubquery {
         expr,
         select,
@@ -1576,27 +1586,27 @@ fn materializar_in(e: &mut Expr, db: &Database, session: &Session) -> Result<()>
     else {
         return Ok(());
     };
-    let Statement::Select(sub) = preparar(Statement::Select(select.clone()), db, session)? else {
+    let Statement::Select(sub) = prepare_fn(Statement::Select(select.clone()), db, session)? else {
         return Err(Error::new(
             sqlstate::FEATURE_NOT_SUPPORTED,
             "feature not supported: subconsulta de IN",
         ));
     };
-    let resultado = select_rows(db, session, &sub)?;
-    if resultado.columns.len() != 1 {
+    let result = select_rows(db, session, &sub)?;
+    if result.columns.len() != 1 {
         return Err(Error::new(
             sqlstate::SYNTAX_ERROR,
             "subquery has too many columns",
         ));
     }
-    let lista: Box<[Expr]> = resultado
+    let list: Box<[Expr]> = result
         .rows
         .into_iter()
-        .map(|linha| Expr::Literal(linha.into_iter().next().unwrap_or(Value::Null)))
+        .map(|row| Expr::Literal(row.into_iter().next().unwrap_or(Value::Null)))
         .collect();
     *e = Expr::InList {
         expr: expr.clone(),
-        list: lista,
+        list,
         negated: *negated,
     };
     Ok(())
@@ -1606,34 +1616,34 @@ fn materializar_in(e: &mut Expr, db: &Database, session: &Session) -> Result<()>
 /// `None` quer dizer varredura completa. O filtro inteiro é avaliado depois sobre essas linhas,
 /// então o resultado é o mesmo da varredura.
 fn candidates(table: &Table, filter: Option<&Expr>) -> Option<Vec<usize>> {
-    let probe = chave_do_filtro(table, filter?)?;
+    let probe = key_of_filter(table, filter?)?;
     match probe {
-        Probe::Varrer => None,
-        Probe::Nenhuma => Some(Vec::new()),
+        Probe::Scan => None,
+        Probe::NoRow => Some(Vec::new()),
         Probe::Key(key) => Some(table.pk_lookup(&key).into_iter().collect()),
     }
 }
 
 /// Procura `chave = valor` no filtro, direto ou dentro de um `AND`. Só a coluna da chave conta.
-fn chave_do_filtro(table: &Table, filter: &Expr) -> Option<Probe> {
+fn key_of_filter(table: &Table, filter: &Expr) -> Option<Probe> {
     match filter {
-        Expr::And(a, b) => chave_do_filtro(table, a).or_else(|| chave_do_filtro(table, b)),
+        Expr::And(a, b) => key_of_filter(table, a).or_else(|| key_of_filter(table, b)),
         Expr::Compare {
             op: CmpOp::Eq,
             left,
             right,
         } => {
             let pk = table.pk_column()?;
-            let nome = &table.columns[pk].name;
-            let valor = match (left.as_ref(), right.as_ref()) {
+            let name = &table.columns[pk].name;
+            let value = match (left.as_ref(), right.as_ref()) {
                 (Expr::Column(c), Expr::Literal(v)) | (Expr::Literal(v), Expr::Column(c))
-                    if c == nome =>
+                    if c == name =>
                 {
                     v
                 }
                 _ => return None,
             };
-            Some(IndexKey::probe(valor, table.columns[pk].ty))
+            Some(IndexKey::probe(value, table.columns[pk].ty))
         }
         _ => None,
     }
@@ -1702,7 +1712,7 @@ fn check_select(select: &Select, table: Option<&Table>) -> Result<()> {
     if let Some(h) = &select.having {
         expect_boolean(check_expr(h, table)?, "HAVING")?;
     }
-    if let Some(Distinct::Em(es)) = &select.distinct {
+    if let Some(Distinct::DistinctOn(es)) = &select.distinct {
         for e in es {
             check_expr(e, table)?;
         }
@@ -1815,23 +1825,23 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
             Some(DataType::Bool)
         }
         Expr::Case { whens, default } => {
-            let mut tipo: Option<DataType> = None;
-            let mut resultados: Vec<&Expr> = Vec::with_capacity(whens.len() + 1);
+            let mut ty: Option<DataType> = None;
+            let mut results: Vec<&Expr> = Vec::with_capacity(whens.len() + 1);
             for (c, x) in whens {
                 check_expr(c, table)?;
-                resultados.push(x);
+                results.push(x);
             }
-            resultados.extend(default.as_deref());
-            for x in resultados {
+            results.extend(default.as_deref());
+            for x in results {
                 if let Some(t) = check_expr(x, table)? {
-                    tipo = Some(match tipo {
+                    ty = Some(match ty {
                         None => t,
-                        Some(atual) => common_type(atual, t).ok_or_else(|| {
+                        Some(current) => common_type(current, t).ok_or_else(|| {
                             Error::new(
                                 sqlstate::DATATYPE_MISMATCH,
                                 format!(
                                     "CASE types {} and {} cannot be matched",
-                                    atual.name(),
+                                    current.name(),
                                     t.name()
                                 ),
                             )
@@ -1839,20 +1849,20 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
                     });
                 }
             }
-            tipo
+            ty
         }
         Expr::Coalesce(args) => {
-            let mut tipo: Option<DataType> = None;
+            let mut ty: Option<DataType> = None;
             for a in args {
                 if let Some(t) = check_expr(a, table)? {
-                    tipo = Some(match tipo {
+                    ty = Some(match ty {
                         None => t,
-                        Some(atual) => common_type(atual, t).ok_or_else(|| {
+                        Some(current) => common_type(current, t).ok_or_else(|| {
                             Error::new(
                                 sqlstate::DATATYPE_MISMATCH,
                                 format!(
                                     "COALESCE types {} and {} cannot be matched",
-                                    atual.name(),
+                                    current.name(),
                                     t.name()
                                 ),
                             )
@@ -1860,7 +1870,7 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
                     });
                 }
             }
-            tipo
+            ty
         }
     })
 }
@@ -1872,7 +1882,7 @@ fn undefined_like(t: DataType) -> Error {
     )
 }
 
-/// Tipo comum de duas expressões de `coalesce`: o mesmo tipo, inteiros juntos viram `int8`,
+/// Tipo comum de duas expressões de `coalesce`: o mesmo ty, inteiros juntos viram `int8`,
 /// e inteiro com `float8` vira `float8`. Outros pares não têm tipo comum.
 fn common_type(a: DataType, b: DataType) -> Option<DataType> {
     use DataType::*;
@@ -1912,39 +1922,39 @@ fn static_type(e: &Expr, cols: &[Column]) -> Option<DataType> {
 
 /// Casamento de LIKE. O padrão vira uma sequência de tokens (qualquer sequência, um caractere,
 /// ou literal). `ILIKE` compara sem diferença de maiúsculas.
-fn like_match(texto: &str, padrao: &str, sem_caso: bool) -> Result<bool> {
+fn like_match(text: &str, default: &str, without_case: bool) -> Result<bool> {
     #[derive(Clone, Copy)]
     enum Tok {
-        Qualquer,
-        Um,
-        Letra(char),
+        Any,
+        One,
+        Char(char),
         /// Barra invertida no fim do padrão: erro, mas só quando o casamento chega até ela,
         /// como no Postgres (`'Ana' LIKE 'abc\\'` dá falso).
-        Erro,
+        Invalid,
     }
-    let (texto, padrao) = if sem_caso {
-        (texto.to_lowercase(), padrao.to_lowercase())
+    let (text, default) = if without_case {
+        (text.to_lowercase(), default.to_lowercase())
     } else {
-        (texto.to_owned(), padrao.to_owned())
+        (text.to_owned(), default.to_owned())
     };
     let mut tokens = Vec::new();
-    let mut it = padrao.chars();
+    let mut it = default.chars();
     while let Some(c) = it.next() {
         tokens.push(match c {
-            '%' => Tok::Qualquer,
-            '_' => Tok::Um,
+            '%' => Tok::Any,
+            '_' => Tok::One,
             '\\' => match it.next() {
-                Some(x) => Tok::Letra(x),
-                None => Tok::Erro,
+                Some(x) => Tok::Char(x),
+                None => Tok::Invalid,
             },
-            x => Tok::Letra(x),
+            x => Tok::Char(x),
         });
     }
-    let t: Vec<char> = texto.chars().collect();
+    let t: Vec<char> = text.chars().collect();
     let (mut i, mut j) = (0usize, 0usize);
     // Último `%` visto e a posição do texto em que ele começou a casar.
-    let mut estrela: Option<(usize, usize)> = None;
-    let erro = || {
+    let mut star: Option<(usize, usize)> = None;
+    let error = || {
         Error::new(
             sqlstate::INVALID_ESCAPE_SEQUENCE,
             "LIKE pattern must not end with escape character",
@@ -1952,30 +1962,30 @@ fn like_match(texto: &str, padrao: &str, sem_caso: bool) -> Result<bool> {
     };
     while i < t.len() {
         match tokens.get(j) {
-            Some(Tok::Erro) => return Err(erro()),
-            Some(Tok::Qualquer) => {
-                estrela = Some((j, i));
+            Some(Tok::Invalid) => return Err(error()),
+            Some(Tok::Any) => {
+                star = Some((j, i));
                 j += 1;
             }
-            Some(Tok::Um) => {
+            Some(Tok::One) => {
                 i += 1;
                 j += 1;
             }
-            Some(Tok::Letra(c)) if *c == t[i] => {
+            Some(Tok::Char(c)) if *c == t[i] => {
                 i += 1;
                 j += 1;
             }
-            _ => match estrela {
+            _ => match star {
                 Some((ej, ei)) => {
                     j = ej + 1;
                     i = ei + 1;
-                    estrela = Some((ej, ei + 1));
+                    star = Some((ej, ei + 1));
                 }
                 None => return Ok(false),
             },
         }
     }
-    Ok(tokens[j..].iter().all(|t| matches!(t, Tok::Qualquer)))
+    Ok(tokens[j..].iter().all(|t| matches!(t, Tok::Any)))
 }
 
 /// Tipo do resultado de uma agregação. `count` é `int8`; `max` e `min` herdam o tipo da coluna;
@@ -2013,85 +2023,85 @@ fn check_aggregate(
 
 /// Tipo de uma chamada de função escalar (`date_part`, `date_trunc`), conferido antes da execução.
 fn check_call(name: &str, args: &[Expr], table: Option<&Table>) -> Result<Option<DataType>> {
-    let tipos = args
+    let types = args
         .iter()
         .map(|a| check_expr(a, table))
         .collect::<Result<Vec<_>>>()?;
-    let texto = |t: &Option<DataType>| matches!(t, None | Some(DataType::Text));
-    let data = |t: &Option<DataType>| {
+    let text = |t: &Option<DataType>| matches!(t, None | Some(DataType::Text));
+    let date = |t: &Option<DataType>| {
         matches!(t, None | Some(DataType::Timestamp | DataType::TimestampTz))
     };
-    // O terceiro argumento, o fuso, é acrescentado depois (ver `aplicar_fuso`).
-    match (name, tipos.as_slice()) {
-        ("date_part", [f, d] | [f, d, _]) if texto(f) && data(d) => Ok(Some(DataType::Float8)),
-        ("date_trunc", [f, d] | [f, d, _]) if texto(f) && data(d) => Ok(*d),
+    // O terceiro argumento, o fuso, é acrescentado depois (ver `apply_tz`).
+    match (name, types.as_slice()) {
+        ("date_part", [f, d] | [f, d, _]) if text(f) && date(d) => Ok(Some(DataType::Float8)),
+        ("date_trunc", [f, d] | [f, d, _]) if text(f) && date(d) => Ok(*d),
         _ => {
-            let lista: Vec<&str> = tipos.iter().map(|t| type_label(*t)).collect();
+            let list: Vec<&str> = types.iter().map(|t| type_label(*t)).collect();
             Err(Error::new(
                 sqlstate::UNDEFINED_FUNCTION,
-                format!("function {name}({}) does not exist", lista.join(", ")),
+                format!("function {name}({}) does not exist", list.join(", ")),
             ))
         }
     }
 }
 
 /// `date_part` e `date_trunc` sobre um valor. NULL em qualquer argumento dá NULL.
-fn chamada_de_data(name: &str, vals: &[Value]) -> Result<Value> {
-    let indefinida = || {
+fn date_call(name: &str, vals: &[Value]) -> Result<Value> {
+    let undefined_value = || {
         Error::new(
             sqlstate::UNDEFINED_FUNCTION,
             format!("function {name} does not exist"),
         )
     };
-    // Terceiro argumento, quando presente, é o fuso da sessão (ver `aplicar_fuso`).
-    let (campo, origem, fuso_arg) = match vals {
+    // Terceiro argumento, quando presente, é o fuso da sessão (ver `apply_tz`).
+    let (field_name, origin, tz_arg) = match vals {
         [c, o] => (c, o, None),
         [c, o, f] => (c, o, Some(f)),
-        _ => return Err(indefinida()),
+        _ => return Err(undefined_value()),
     };
-    if campo.is_null() || origem.is_null() {
+    if field_name.is_null() || origin.is_null() {
         return Ok(Value::Null);
     }
-    let Value::Text(unidade) = campo else {
-        return Err(indefinida());
+    let Value::Text(unit) = field_name else {
+        return Err(undefined_value());
     };
-    let unidade = unidade.to_ascii_lowercase();
-    let fuso = match fuso_arg {
-        Some(Value::Text(nome)) => crate::datetime::fuso_por_nome(nome).unwrap_or(chrono_tz::UTC),
+    let unit = unit.to_ascii_lowercase();
+    let tz = match tz_arg {
+        Some(Value::Text(name)) => crate::datetime::tz_by_name(name).unwrap_or(chrono_tz::UTC),
         _ => chrono_tz::UTC,
     };
-    let (us_utc, tipo, com_fuso) = match origem {
+    let (us_utc, ty, with_tz) = match origin {
         Value::Timestamp(us) => (*us, "timestamp without time zone", false),
         Value::TimestampTz(us) => (*us, "timestamp with time zone", true),
-        _ => return Err(indefinida()),
+        _ => return Err(undefined_value()),
     };
     // Campos e truncamento são calculados no horário local do fuso, como no PostgreSQL. `epoch`
     // é o instante em si, sem o fuso.
-    let us = if com_fuso && unidade != "epoch" {
-        us_utc + crate::datetime::deslocamento_us(fuso, us_utc)
+    let us = if with_tz && unit != "epoch" {
+        us_utc + crate::datetime::offset_us(tz, us_utc)
     } else {
         us_utc
     };
-    let nao_reconhecida = || {
+    let unrecognized = || {
         Error::new(
             sqlstate::INVALID_PARAMETER_VALUE,
-            format!("unit \"{unidade}\" not recognized for type {tipo}"),
+            format!("unit \"{unit}\" not recognized for type {ty}"),
         )
     };
     match name {
-        "date_part" => crate::datetime::parte(&unidade, us)
+        "date_part" => crate::datetime::parte(&unit, us)
             .map(Value::Float8)
-            .ok_or_else(nao_reconhecida),
-        "date_trunc" => crate::datetime::truncar(&unidade, us)
+            .ok_or_else(unrecognized),
+        "date_trunc" => crate::datetime::truncate(&unit, us)
             .map(|v| {
-                if com_fuso {
-                    Value::TimestampTz(crate::datetime::de_local(v, fuso))
+                if with_tz {
+                    Value::TimestampTz(crate::datetime::of_local(v, tz))
                 } else {
                     Value::Timestamp(v)
                 }
             })
-            .ok_or_else(nao_reconhecida),
-        _ => Err(indefinida()),
+            .ok_or_else(unrecognized),
+        _ => Err(undefined_value()),
     }
 }
 
@@ -2138,14 +2148,17 @@ pub(crate) fn any_node(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
 
 /// Consulta agrupada: tem GROUP BY, HAVING, ou agregado na projeção ou no ORDER BY.
 pub(crate) fn is_aggregate_query(select: &Select) -> bool {
-    let agregado = |e: &Expr| matches!(e, Expr::Aggregate { .. });
+    let aggregate = |e: &Expr| matches!(e, Expr::Aggregate { .. });
     !select.group_by.is_empty()
         || select.having.is_some()
         || select.projection.iter().any(|item| match item {
-            SelectItem::Expr { expr, .. } => any_node(expr, &agregado),
+            SelectItem::Expr { expr, .. } => any_node(expr, &aggregate),
             SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => false,
         })
-        || select.order_by.iter().any(|o| any_node(&o.expr, &agregado))
+        || select
+            .order_by
+            .iter()
+            .any(|o| any_node(&o.expr, &aggregate))
 }
 
 /// Calcula uma agregação sobre as linhas filtradas. NULL não entra em `max`, `min`, `sum` e
@@ -2159,38 +2172,38 @@ pub(crate) fn aggregate(
     let Some(arg) = arg else {
         return Ok(Value::Int8(rows.len() as i64));
     };
-    let mut valores = Vec::with_capacity(rows.len());
+    let mut values = Vec::with_capacity(rows.len());
     for row in rows {
         let v = eval(arg, row, cols)?;
         if !v.is_null() {
-            valores.push(v);
+            values.push(v);
         }
     }
     match func {
-        AggFunc::Count => Ok(Value::Int8(valores.len() as i64)),
+        AggFunc::Count => Ok(Value::Int8(values.len() as i64)),
         AggFunc::Max | AggFunc::Min => {
-            let mut melhor: Option<Value> = None;
-            for v in valores {
-                melhor = Some(match melhor {
+            let mut best: Option<Value> = None;
+            for v in values {
+                best = Some(match best {
                     None => v,
-                    Some(atual) => {
-                        let troca = match atual.sql_cmp(&v)? {
+                    Some(current) => {
+                        let swap = match current.sql_cmp(&v)? {
                             Some(Ordering::Less) => func == AggFunc::Max,
                             Some(Ordering::Greater) => func == AggFunc::Min,
                             _ => false,
                         };
-                        if troca { v } else { atual }
+                        if swap { v } else { current }
                     }
                 });
             }
-            Ok(melhor.unwrap_or(Value::Null))
+            Ok(best.unwrap_or(Value::Null))
         }
         AggFunc::Sum => {
-            if valores.is_empty() {
+            if values.is_empty() {
                 return Ok(Value::Null);
             }
-            if valores.iter().any(|v| matches!(v, Value::Float8(_))) {
-                let total: f64 = valores
+            if values.iter().any(|v| matches!(v, Value::Float8(_))) {
+                let total: f64 = values
                     .iter()
                     .map(|v| match v {
                         Value::Float8(f) => *f,
@@ -2202,8 +2215,8 @@ pub(crate) fn aggregate(
                 return Ok(Value::Float8(total));
             }
             // `sum(bigint)` dá `numeric`: a soma não estoura em `i128`.
-            if valores.iter().any(|v| matches!(v, Value::Int8(_))) {
-                let total: i128 = valores
+            if values.iter().any(|v| matches!(v, Value::Int8(_))) {
+                let total: i128 = values
                     .iter()
                     .map(|v| match v {
                         Value::Int8(n) => i128::from(*n),
@@ -2214,7 +2227,7 @@ pub(crate) fn aggregate(
                 return Ok(Value::Numeric(total));
             }
             let mut total: i64 = 0;
-            for v in &valores {
+            for v in &values {
                 let n = match v {
                     Value::Int4(n) => i64::from(*n),
                     _ => 0,
@@ -2260,29 +2273,29 @@ fn arith(op: ArithOp, x: &Value, y: &Value) -> Result<Value> {
     if x.is_null() || y.is_null() {
         return Ok(Value::Null);
     }
-    let inteiro = |v: &Value| match v {
+    let int = |v: &Value| match v {
         Value::Int4(n) => Some(i64::from(*n)),
         Value::Int8(n) => Some(*n),
         _ => None,
     };
-    if let (Some(a), Some(b)) = (inteiro(x), inteiro(y)) {
-        let grande = matches!(x, Value::Int8(_)) || matches!(y, Value::Int8(_));
+    if let (Some(a), Some(b)) = (int(x), int(y)) {
+        let big = matches!(x, Value::Int8(_)) || matches!(y, Value::Int8(_));
         let r = match op {
             ArithOp::Add => a.checked_add(b),
             ArithOp::Sub => a.checked_sub(b),
         };
-        let estouro = |tipo: &str| {
+        let overflow_error = |ty: &str| {
             Error::new(
                 sqlstate::NUMERIC_VALUE_OUT_OF_RANGE,
-                format!("{tipo} out of range"),
+                format!("{ty} out of range"),
             )
         };
-        return match (r, grande) {
+        return match (r, big) {
             (Some(r), true) => Ok(Value::Int8(r)),
             (Some(r), false) => i32::try_from(r)
                 .map(Value::Int4)
-                .map_err(|_| estouro("integer")),
-            (None, _) => Err(estouro("bigint")),
+                .map_err(|_| overflow_error("integer")),
+            (None, _) => Err(overflow_error("bigint")),
         };
     }
     let real = |v: &Value| match v {
@@ -2323,40 +2336,40 @@ fn comparable(a: DataType, b: DataType) -> bool {
 }
 
 /// Cada chave estrangeira da filha: a linha nova tem de achar a referência (valores nulos
-/// não são conferidos). `pendentes` são as linhas já aceitas no mesmo INSERT.
-fn check_fks_linha(
+/// não são conferidos). `pending` são as linhas já aceitas no mesmo INSERT.
+fn check_fks_row(
     db: &Database,
-    filha: &Table,
+    child: &Table,
     (fs, ft): (&str, &str),
-    linha: &[Value],
-    pendentes: &[Vec<Value>],
+    row: &[Value],
+    pending: &[Vec<Value>],
 ) -> Result<()> {
-    for fk in filha.fks() {
-        let valores: Vec<Value> = fk.colunas.iter().map(|&c| linha[c].clone()).collect();
-        if valores.iter().any(Value::is_null) {
+    for fk in child.fks() {
+        let values: Vec<Value> = fk.columns.iter().map(|&c| row[c].clone()).collect();
+        if values.iter().any(Value::is_null) {
             continue;
         }
-        let existe = if fk.pai_schema == fs && fk.pai_tabela == ft {
-            // A própria linha conta: auto-referência (`pai` aponta para `id` da mesma linha).
-            let na_propria_linha = fk
-                .colunas_pai
+        let exists_flag = if fk.parent_schema == fs && fk.parent_table == ft {
+            // A própria linha conta: auto-referência (`parent` aponta para `id` da mesma linha).
+            let in_own_row = fk
+                .parent_columns
                 .iter()
-                .zip(&valores)
-                .all(|(c, v)| mesma_chave(&linha[*c], v));
-            na_propria_linha
-                || filha.contem(&fk.colunas_pai, &valores)
-                || pendentes.iter().any(|r| {
-                    fk.colunas_pai
+                .zip(&values)
+                .all(|(c, v)| same_key(&row[*c], v));
+            in_own_row
+                || child.has_value(&fk.parent_columns, &values)
+                || pending.iter().any(|r| {
+                    fk.parent_columns
                         .iter()
-                        .zip(&valores)
-                        .all(|(c, v)| mesma_chave(&r[*c], v))
+                        .zip(&values)
+                        .all(|(c, v)| same_key(&r[*c], v))
                 })
         } else {
-            db.tabela_em(&fk.pai_schema, &fk.pai_tabela)
-                .is_some_and(|pai| pai.contem(&fk.colunas_pai, &valores))
+            db.table_in(&fk.parent_schema, &fk.parent_table)
+                .is_some_and(|parent| parent.has_value(&fk.parent_columns, &values))
         };
-        if !existe {
-            return Err(violacao_insercao(&filha.name, &fk.nome));
+        if !exists_flag {
+            return Err(violation_insert(&child.name, &fk.name));
         }
     }
     Ok(())
@@ -2364,23 +2377,27 @@ fn check_fks_linha(
 
 /// UPDATE que muda a chave de uma linha pai: se alguma filha ainda aponta para a chave antiga,
 /// é erro (`NO ACTION`/`RESTRICT`).
-fn check_chave_pai_atualizada(
+fn check_parent_key_updated(
     db: &Database,
-    referentes: &[(String, String, ChaveEstrangeira)],
-    antiga: &[Value],
-    nova: &[Value],
+    referencing: &[(String, String, ForeignKey)],
+    old: &[Value],
+    new_item: &[Value],
 ) -> Result<()> {
-    for (cs, ct, fk) in referentes {
-        let velha: Vec<Value> = fk.colunas_pai.iter().map(|&c| antiga[c].clone()).collect();
-        let nova_chave: Vec<Value> = fk.colunas_pai.iter().map(|&c| nova[c].clone()).collect();
-        if velha.iter().any(Value::is_null) || velha == nova_chave {
+    for (cs, ct, fk) in referencing {
+        let old_value: Vec<Value> = fk.parent_columns.iter().map(|&c| old[c].clone()).collect();
+        let new_key: Vec<Value> = fk
+            .parent_columns
+            .iter()
+            .map(|&c| new_item[c].clone())
+            .collect();
+        if old_value.iter().any(Value::is_null) || old_value == new_key {
             continue;
         }
-        let Some(filha) = db.tabela_em(cs, ct) else {
+        let Some(child) = db.table_in(cs, ct) else {
             continue;
         };
-        if filha.contem(&fk.colunas, &velha) {
-            return Err(violacao_restricao(&fk.pai_tabela, &fk.nome, ct));
+        if child.has_value(&fk.columns, &old_value) {
+            return Err(constraint_violation(&fk.parent_table, &fk.name, ct));
         }
     }
     Ok(())
@@ -2388,112 +2405,116 @@ fn check_chave_pai_atualizada(
 
 /// DELETE com chaves estrangeiras. Calcula tudo antes de gravar: quem aponta para as linhas
 /// apagadas pode ter `NO ACTION` (erro), `CASCADE` (apaga junto, em cadeia) ou `SET NULL`.
-fn apagar_com_fks(db: &mut Database, alvo: (String, String), posicoes: Vec<usize>) -> Result<()> {
+fn delete_with_fks(
+    db: &mut Database,
+    target: (String, String),
+    positions: Vec<usize>,
+) -> Result<()> {
     use std::collections::{BTreeMap, BTreeSet};
-    let mut apagar: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
-    let mut nulos: BTreeMap<(String, String), BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
-    let mut restritos: Vec<(String, String, usize, String, String)> = Vec::new();
-    apagar
-        .entry(alvo.clone())
+    let mut delete: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
+    let mut nulls: BTreeMap<(String, String), BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
+    let mut restricted: Vec<(String, String, usize, String, String)> = Vec::new();
+    delete
+        .entry(target.clone())
         .or_default()
-        .extend(posicoes.iter().copied());
-    let mut fila: Vec<((String, String), Vec<usize>)> = vec![(alvo, posicoes)];
-    while let Some(((s, t), pos)) = fila.pop() {
-        let pai = db
-            .tabela_em(&s, &t)
+        .extend(positions.iter().copied());
+    let mut queue: Vec<((String, String), Vec<usize>)> = vec![(target, positions)];
+    while let Some(((s, t), pos)) = queue.pop() {
+        let parent = db
+            .table_in(&s, &t)
             .expect("tabela localizada antes do DELETE");
-        for (cs, ct, fk) in db.referencias_a(&s, &t) {
-            let Some(filha) = db.tabela_em(&cs, &ct) else {
+        for (cs, ct, fk) in db.foreign_keys_to(&s, &t) {
+            let Some(child) = db.table_in(&cs, &ct) else {
                 continue;
             };
             // Chaves das linhas apagadas, como chaves indexáveis (Value não é Hash).
-            let chaves: HashSet<Vec<IndexKey>> = pos
+            let keys: HashSet<Vec<IndexKey>> = pos
                 .iter()
                 .filter_map(|&p| {
-                    fk.colunas_pai
+                    fk.parent_columns
                         .iter()
-                        .map(|&c| IndexKey::stored(&pai.rows()[p][c]))
+                        .map(|&c| IndexKey::stored(&parent.rows()[p][c]))
                         .collect()
                 })
                 .collect();
-            for (pf, row) in filha.rows().iter().enumerate() {
-                let chave: Option<Vec<IndexKey>> = fk
-                    .colunas
+            for (pf, row) in child.rows().iter().enumerate() {
+                let key: Option<Vec<IndexKey>> = fk
+                    .columns
                     .iter()
                     .map(|&c| IndexKey::stored(&row[c]))
                     .collect();
-                let Some(chave) = chave else {
+                let Some(key) = key else {
                     continue;
                 };
-                if !chaves.contains(&chave) {
+                if !keys.contains(&key) {
                     continue;
                 }
-                let chave_filha = (cs.clone(), ct.clone());
-                match fk.ao_apagar {
-                    Acao::SemAcao => {
-                        restritos.push((cs.clone(), ct.clone(), pf, fk.nome.clone(), t.clone()))
+                let child_key = (cs.clone(), ct.clone());
+                match fk.on_delete {
+                    FkAction::NoAction => {
+                        restricted.push((cs.clone(), ct.clone(), pf, fk.name.clone(), t.clone()))
                     }
-                    Acao::Cascata => {
-                        if apagar.entry(chave_filha.clone()).or_default().insert(pf) {
-                            fila.push((chave_filha, vec![pf]));
+                    FkAction::Cascade => {
+                        if delete.entry(child_key.clone()).or_default().insert(pf) {
+                            queue.push((child_key, vec![pf]));
                         }
                     }
-                    Acao::NulSetado => nulos
-                        .entry(chave_filha)
+                    FkAction::SetNull => nulls
+                        .entry(child_key)
                         .or_default()
                         .entry(pf)
                         .or_default()
-                        .extend(fk.colunas.iter().copied()),
+                        .extend(fk.columns.iter().copied()),
                 }
             }
         }
     }
 
     // NO ACTION: só conta se a filha não sai junto nesta mesma operação.
-    for (cs, ct, pf, nome, pai_t) in &restritos {
-        let sai = apagar
+    for (cs, ct, pf, name, parent_t) in &restricted {
+        let out = delete
             .get(&(cs.clone(), ct.clone()))
             .is_some_and(|s| s.contains(pf));
-        if !sai {
-            return Err(violacao_restricao(pai_t, nome, ct));
+        if !out {
+            return Err(constraint_violation(parent_t, name, ct));
         }
     }
 
     // Conferido tudo: primeiro os nulos (as posições ainda são as originais), depois os apagados.
-    for ((s, t), linhas) in &nulos {
-        let apagadas = apagar.get(&(s.clone(), t.clone()));
-        let tabela = db.tabela_em(s, t).expect("filha localizada");
-        let mut novas = Vec::new();
-        for (&pos, cols) in linhas {
-            if apagadas.is_some_and(|a| a.contains(&pos)) {
+    for ((s, t), rows) in &nulls {
+        let removed_count = delete.get(&(s.clone(), t.clone()));
+        let table = db.table_in(s, t).expect("filha localizada");
+        let mut new_rows = Vec::new();
+        for (&pos, cols) in rows {
+            if removed_count.is_some_and(|a| a.contains(&pos)) {
                 continue;
             }
-            let mut row = tabela.rows()[pos].clone();
+            let mut row = table.rows()[pos].clone();
             for &c in cols {
-                if tabela.columns[c].not_null {
+                if table.columns[c].not_null {
                     return Err(Error::new(
                         sqlstate::NOT_NULL_VIOLATION,
                         format!(
                             "null value in column \"{}\" of relation \"{t}\" violates not-null constraint",
-                            tabela.columns[c].name
+                            table.columns[c].name
                         ),
                     ));
                 }
                 row[c] = Value::Null;
             }
-            novas.push((pos, row));
+            new_rows.push((pos, row));
         }
-        if !novas.is_empty() {
-            db.tabela_em_mut(s, t)
+        if !new_rows.is_empty() {
+            db.table_in_mut(s, t)
                 .expect("filha localizada")
-                .replace(novas);
+                .replace(new_rows);
         }
     }
-    for ((s, t), set) in apagar {
-        let posicoes: Vec<usize> = set.into_iter().collect();
-        db.tabela_em_mut(&s, &t)
+    for ((s, t), set) in delete {
+        let positions: Vec<usize> = set.into_iter().collect();
+        db.table_in_mut(&s, &t)
             .expect("tabela localizada")
-            .delete(&posicoes);
+            .delete(&positions);
     }
     Ok(())
 }
@@ -2512,21 +2533,21 @@ fn coerce_text_literals(stmt: &mut Statement, db: &Database, session: &Session) 
         table,
         assignments,
         filter,
-        from: Some(origem),
+        from: Some(origin),
     } = &*stmt
     {
-        let sel = select_de_update(table, assignments, filter.as_ref(), origem);
-        let (resolvida, juncao) = join::resolver_consulta(&sel, db, session)?;
-        let Some(mut condicao) = resolvida.joins[0].on.clone() else {
+        let sel = select_of_update(table, assignments, filter.as_ref(), origin);
+        let (resolved, join) = join::resolve_query(&sel, db, session)?;
+        let Some(mut condition_expr) = resolved.joins[0].on.clone() else {
             return Ok(());
         };
-        ajustar_arvore(&mut condicao, Some(&juncao.vista))?;
+        adjust_tree(&mut condition_expr, Some(&join.vista))?;
         if let Statement::Update { filter, .. } = stmt {
-            *filter = Some(condicao);
+            *filter = Some(condition_expr);
         }
         return Ok(());
     }
-    let nome = match &*stmt {
+    let name = match &*stmt {
         Statement::Select(s) => s.from.clone(),
         Statement::Update { table, .. } | Statement::Delete { table, .. } => Some(table.clone()),
         Statement::Returning { stmt: inner, .. } => match &**inner {
@@ -2539,64 +2560,64 @@ fn coerce_text_literals(stmt: &mut Statement, db: &Database, session: &Session) 
     };
     let vista = match &*stmt {
         Statement::Select(s) if !s.joins.is_empty() => {
-            Some(join::resolver_consulta(s, db, session)?.1.vista)
+            Some(join::resolve_query(s, db, session)?.1.vista)
         }
         _ => None,
     };
     let table = match &vista {
         Some(v) => Some(v),
-        None => nome.and_then(|n| db.table(&n, session.search_path()).ok()),
+        None => name.and_then(|n| db.table(&n, session.search_path()).ok()),
     };
     let mut failure = None;
     for_each_expr_mut(stmt, &mut |top| {
-        ajustar_no_no(top, table, &mut failure);
+        adjust_nodes(top, table, &mut failure);
     });
     failure.map_or(Ok(()), Err)
 }
 
 /// Ajusta os literais de texto de uma árvore contra as colunas de `table`.
-fn ajustar_arvore(e: &mut Expr, table: Option<&Table>) -> Result<()> {
+fn adjust_tree(e: &mut Expr, table: Option<&Table>) -> Result<()> {
     let mut failure = None;
-    ajustar_no_no(e, table, &mut failure);
+    adjust_nodes(e, table, &mut failure);
     failure.map_or(Ok(()), Err)
 }
 
-fn ajustar_no_no(top: &mut Expr, table: Option<&Table>, failure: &mut Option<Error>) {
+fn adjust_nodes(top: &mut Expr, table: Option<&Table>, failure: &mut Option<Error>) {
     visit_mut(top, &mut |node| match node {
         Expr::Compare { left, right, .. } => {
-            ajustar_literal(left, right, table, failure);
-            ajustar_literal(right, left, table, failure);
+            adjust_literal(left, right, table, failure);
+            adjust_literal(right, left, table, failure);
         }
         Expr::InList { expr, list, .. } => {
             for item in list.iter_mut() {
-                ajustar_literal(item, expr, table, failure);
-                ajustar_literal(expr, item, table, failure);
+                adjust_literal(item, expr, table, failure);
+                adjust_literal(expr, item, table, failure);
             }
         }
         _ => {}
     });
 }
 
-/// Se `lit` é texto e `outro` tem tipo conhecido (coluna ou literal) que não é texto,
+/// Se `lit` é texto e `other` tem tipo conhecido (coluna ou literal) que não é texto,
 /// converte `lit` para esse tipo.
-fn ajustar_literal(
+fn adjust_literal(
     lit: &mut Expr,
-    outro: &Expr,
+    other: &Expr,
     table: Option<&Table>,
     failure: &mut Option<Error>,
 ) {
-    let Expr::Literal(Value::Text(texto)) = lit else {
+    let Expr::Literal(Value::Text(text)) = lit else {
         return;
     };
-    let ty = match outro {
-        Expr::Column(coluna) => table.and_then(|t| t.column_index(coluna).map(|i| t.columns[i].ty)),
+    let ty = match other {
+        Expr::Column(column) => table.and_then(|t| t.column_index(column).map(|i| t.columns[i].ty)),
         Expr::Literal(v) => v.data_type(),
         _ => None,
     };
     let Some(ty) = ty.filter(|t| *t != DataType::Text) else {
         return;
     };
-    match Value::from_text(ty, texto.as_str()) {
+    match Value::from_text(ty, text.as_str()) {
         Ok(v) => *lit = Expr::Literal(v),
         Err(e) => {
             failure.get_or_insert(e);
@@ -2669,9 +2690,9 @@ fn column<'a>(name: &str, table: Option<&'a Table>) -> Result<&'a Column> {
         .ok_or_else(|| match name.split_once('.') {
             // `tabela.coluna` que não casa com nenhuma tabela do FROM. Numa subconsulta, é uma
             // referência à consulta de fora (correlacionada), que o mirage ainda não suporta.
-            Some((tabela, _)) => Error::new(
+            Some((table, _)) => Error::new(
                 sqlstate::UNDEFINED_TABLE,
-                format!("missing FROM-clause entry for table \"{tabela}\""),
+                format!("missing FROM-clause entry for table \"{table}\""),
             ),
             None => Error::new(
                 sqlstate::UNDEFINED_COLUMN,
@@ -2756,18 +2777,18 @@ pub(crate) fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value>
             } else if v.is_null() {
                 Value::Null
             } else {
-                let mut sem_nulo = false;
-                let mut achou = false;
+                let mut without_null = false;
+                let mut found_any = false;
                 for item in list.iter() {
                     let x = eval(item, row, cols)?;
                     if x.is_null() {
-                        sem_nulo = true;
+                        without_null = true;
                     } else if v.sql_cmp(&x)? == Some(Ordering::Equal) {
-                        achou = true;
+                        found_any = true;
                         break;
                     }
                 }
-                match (achou, sem_nulo) {
+                match (found_any, without_null) {
                     (true, _) => Value::Bool(!*negated),
                     (false, true) => Value::Null,
                     (false, false) => Value::Bool(*negated),
@@ -2779,43 +2800,43 @@ pub(crate) fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value>
                 .iter()
                 .map(|a| eval(a, row, cols))
                 .collect::<Result<Vec<_>>>()?;
-            chamada_de_data(name, &vals)?
+            date_call(name, &vals)?
         }
         Expr::Case { whens, default } => {
             // O tipo vem das ramificações, como no COALESCE: o valor escolhido é convertido para ele.
-            let tipo = static_type(expr, cols);
-            let mut escolhido = None;
+            let ty = static_type(expr, cols);
+            let mut chosen = None;
             for (c, x) in whens {
                 if passes(&eval(c, row, cols)?) {
-                    escolhido = Some(x);
+                    chosen = Some(x);
                     break;
                 }
             }
-            let v = match (escolhido, default) {
+            let v = match (chosen, default) {
                 (Some(x), _) => eval(x, row, cols)?,
                 (None, Some(d)) => eval(d, row, cols)?,
                 (None, None) => Value::Null,
             };
-            match tipo {
+            match ty {
                 Some(t) if !v.is_null() => v.coerce_to(t)?,
                 _ => v,
             }
         }
         Expr::Coalesce(args) => {
             // O tipo do resultado vem das colunas, para que um NULL não mude o tipo do valor.
-            let tipo = static_type(expr, cols);
-            let mut escolhido = Value::Null;
+            let ty = static_type(expr, cols);
+            let mut chosen = Value::Null;
             for a in args {
                 let v = eval(a, row, cols)?;
                 if !v.is_null() {
-                    escolhido = match tipo {
+                    chosen = match ty {
                         Some(t) => v.coerce_to(t)?,
                         None => v,
                     };
                     break;
                 }
             }
-            escolhido
+            chosen
         }
         Expr::Aggregate { .. } => {
             return Err(Error::new(

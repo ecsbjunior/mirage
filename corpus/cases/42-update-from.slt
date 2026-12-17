@@ -1,7 +1,7 @@
 # UPDATE ... FROM com subconsulta (UNION ALL) e com tabela, como o Nimbus faz para somar em lote.
 # Cada linha alvo casa com a primeira linha da fonte que satisfaz a condição. Conferido contra o
 # PostgreSQL 17, com a fonte sem linhas repetidas para uma mesma linha alvo.
-# limpar: uf1
+# clean: uf1
 
 statement ok
 CREATE TABLE uf1 (id int4 PRIMARY KEY, empresa uuid, qtd int8, movido timestamptz, atual int8);

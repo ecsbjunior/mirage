@@ -23,7 +23,7 @@ fn start_server() -> u16 {
 }
 
 #[test]
-fn startup_conecta_com_driver_postgres() {
+fn startup_connects_with_postgres_driver() {
     let port = start_server();
     let client = postgres::Client::connect(
         &format!("host=127.0.0.1 port={port} user=teste dbname=mirage"),
@@ -35,7 +35,7 @@ fn startup_conecta_com_driver_postgres() {
 }
 
 #[test]
-fn startup_aceita_conexoes_simultaneas() {
+fn startup_accepts_simultaneous_connections() {
     let port = start_server();
     let url = format!("host=127.0.0.1 port={port} user=teste dbname=mirage");
     let a = postgres::Client::connect(&url, NoTls).expect("a");

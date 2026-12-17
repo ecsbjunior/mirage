@@ -1,8 +1,8 @@
 # ALTER TABLE ... DROP COLUMN: as posições se deslocam, índices e chaves que usam a coluna caem,
 # CASCADE leva as chaves de outras tabelas, IF EXISTS não erra, e ROLLBACK desfaz. Conferido contra
 # o PostgreSQL 17.
-# transacao-propria
-# limpar: dc1, dc2, dc3, dc5, dc6, dc_pai, dc_filha, dcp, dcf, dcs, dcq, dcu, dcm_pai, dcm_fil
+# own-transaction
+# clean: dc1, dc2, dc3, dc5, dc6, dc_pai, dc_filha, dcp, dcf, dcs, dcq, dcu, dcm_pai, dcm_fil
 
 statement ok
 CREATE TABLE dc1 (id int4 PRIMARY KEY, a int4, b int4);

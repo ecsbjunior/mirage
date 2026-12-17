@@ -14,139 +14,139 @@ use crate::session::Session;
 use crate::types::Value;
 
 /// Uma fonte do FROM (tabela base ou juntada).
-pub(crate) struct Fonte {
+pub(crate) struct Source {
     pub alias: String,
     /// Posição da primeira coluna desta fonte na tabela virtual.
     pub offset: usize,
-    pub largura: usize,
-    pub colunas: Vec<String>,
+    pub width: usize,
+    pub columns: Vec<String>,
 }
 
 /// Resultado da resolução: as fontes e a tabela virtual com colunas `alias.coluna`.
-pub(crate) struct Juncao {
+pub(crate) struct JoinView {
     pub vista: Table,
-    pub fontes: Vec<Fonte>,
+    pub sources: Vec<Source>,
 }
 
 /// Resolve uma consulta com JOIN. Devolve a consulta com nomes canônicos e a tabela virtual.
 /// Chamar só com `select.joins` não vazio. Idempotente: resolver de novo dá o mesmo resultado.
-pub(crate) fn resolver_consulta(
+pub(crate) fn resolve_query(
     select: &Select,
     db: &Database,
     session: &Session,
-) -> Result<(Select, Juncao)> {
-    resolver_consulta_com(
+) -> Result<(Select, JoinView)> {
+    resolve_query_with(
         select,
         &|n| db.table_to_read(n, session.search_path(), session.database()),
         session,
     )
 }
 
-/// Igual a `resolver_consulta`, com as tabelas vindas de `busca`. O inferidor de parâmetros usa
+/// Igual a `resolve_query`, com as tabelas vindas da busca. O inferidor de parâmetros usa
 /// isso para enxergar as tabelas derivadas antes de elas serem calculadas.
-pub(crate) fn resolver_consulta_com<'a>(
+pub(crate) fn resolve_query_with<'a>(
     select: &Select,
-    busca: &dyn Fn(&TableName) -> Result<Cow<'a, Table>>,
+    search: &dyn Fn(&TableName) -> Result<Cow<'a, Table>>,
     _session: &Session,
-) -> Result<(Select, Juncao)> {
+) -> Result<(Select, JoinView)> {
     let base = select
         .from
         .clone()
         .ok_or_else(|| Error::new(sqlstate::SYNTAX_ERROR, "JOIN sem tabela no FROM"))?;
 
-    let mut entradas: Vec<(TableName, Option<String>)> = vec![(base, select.from_alias.clone())];
-    entradas.extend(
+    let mut inputs: Vec<(TableName, Option<String>)> = vec![(base, select.from_alias.clone())];
+    inputs.extend(
         select
             .joins
             .iter()
             .map(|j| (j.table.clone(), j.alias.clone())),
     );
 
-    let mut fontes: Vec<Fonte> = Vec::new();
-    let mut colunas_vista: Vec<Column> = Vec::new();
-    for (name, alias) in entradas {
-        let t = busca(&name)?;
+    let mut sources: Vec<Source> = Vec::new();
+    let mut columns_view: Vec<Column> = Vec::new();
+    for (name, alias) in inputs {
+        let t = search(&name)?;
         let alias = alias.unwrap_or_else(|| name.name.clone());
-        if fontes.iter().any(|f| f.alias == alias) {
+        if sources.iter().any(|f| f.alias == alias) {
             return Err(Error::new(
                 sqlstate::DUPLICATE_ALIAS,
                 format!("table name \"{alias}\" specified more than once"),
             ));
         }
-        let offset = colunas_vista.len();
+        let offset = columns_view.len();
         for c in &t.columns {
-            colunas_vista.push(Column {
+            columns_view.push(Column {
                 name: format!("{alias}.{}", c.name),
                 ..c.clone()
             });
         }
-        fontes.push(Fonte {
+        sources.push(Source {
             alias,
             offset,
-            largura: t.columns.len(),
-            colunas: t.columns.iter().map(|c| c.name.clone()).collect(),
+            width: t.columns.len(),
+            columns: t.columns.iter().map(|c| c.name.clone()).collect(),
         });
     }
 
     let mut s = select.clone();
-    let total = fontes.len();
+    let total = sources.len();
 
     // `*` e `alias.*` viram a lista explícita de colunas de cada fonte.
-    let mut projecao = Vec::with_capacity(s.projection.len());
+    let mut projection = Vec::with_capacity(s.projection.len());
     for item in std::mem::take(&mut s.projection) {
         match item {
             SelectItem::Wildcard => {
-                for f in &fontes {
-                    projecao.extend(colunas_da_fonte(f));
+                for f in &sources {
+                    projection.extend(source_columns(f));
                 }
             }
             SelectItem::QualifiedWildcard(alias) => {
-                let f = fonte_por_alias(&fontes, &alias)?;
-                projecao.extend(colunas_da_fonte(f));
+                let f = source_by_alias(&sources, &alias)?;
+                projection.extend(source_columns(f));
             }
             SelectItem::Expr { mut expr, alias } => {
-                reescrever(&mut expr, &fontes[..total])?;
-                projecao.push(SelectItem::Expr { expr, alias });
+                rewrite(&mut expr, &sources[..total])?;
+                projection.push(SelectItem::Expr { expr, alias });
             }
         }
     }
-    s.projection = projecao;
+    s.projection = projection;
 
     if let Some(f) = &mut s.filter {
-        reescrever(f, &fontes[..total])?;
+        rewrite(f, &sources[..total])?;
     }
     // ORDER BY com nome sem qualificador: o nome de saída tem precedência sobre a coluna de
     // entrada, como no Postgres. Ex.: `SELECT pm.* ... ORDER BY name` com `name` em duas tabelas.
     for o in &mut s.order_by {
-        if let Expr::Column(nome) = &o.expr
-            && !nome.contains('.')
-            && let Some(saida) = expr_de_saida(&s.projection, nome)?
+        if let Expr::Column(name) = &o.expr
+            && !name.contains('.')
+            && let Some(output) = output_expr(&s.projection, name)?
         {
-            o.expr = saida;
+            o.expr = output;
             continue;
         }
-        reescrever(&mut o.expr, &fontes[..total])?;
+        rewrite(&mut o.expr, &sources[..total])?;
     }
     // Cada `ON` só enxerga as fontes até a própria junção, como no Postgres.
     for (j, join) in s.joins.iter_mut().enumerate() {
         if let Some(on) = &mut join.on {
-            reescrever(on, &fontes[..j + 2])?;
+            rewrite(on, &sources[..j + 2])?;
         }
     }
     for g in &mut s.group_by {
-        reescrever(g, &fontes[..total])?;
+        rewrite(g, &sources[..total])?;
     }
     if let Some(h) = &mut s.having {
-        reescrever(h, &fontes[..total])?;
+        rewrite(h, &sources[..total])?;
     }
-    if let Some(Distinct::Em(exprs)) = &mut s.distinct {
+    if let Some(Distinct::DistinctOn(exprs)) = &mut s.distinct {
         for e in exprs {
-            reescrever(e, &fontes[..total])?;
+            rewrite(e, &sources[..total])?;
         }
     }
 
-    let vista = Table::vista(colunas_vista);
-    Ok((s, Juncao { vista, fontes }))
+    let vista = Table::vista(columns_view);
+    Ok((s, JoinView { vista, sources }))
 }
 
 /// Forma resolvida de um statement. Só SELECT com JOIN muda.
@@ -157,9 +157,9 @@ pub(crate) fn resolver_stmt(
 ) -> Result<Statement> {
     match stmt {
         Statement::Select(s) if !s.joins.is_empty() => Ok(Statement::Select(Box::new(
-            resolver_consulta(&s, db, session)?.0,
+            resolve_query(&s, db, session)?.0,
         ))),
-        outro => Ok(outro),
+        other => Ok(other),
     }
 }
 
@@ -168,58 +168,58 @@ pub(crate) fn resolver_stmt(
 /// conjunto `AND` só cita uma fonte, e ela aceita o empurrão: a base, ou a juntada por INNER
 /// (numa LEFT, o lado nulável não pode ser filtrado antes do join). `pre[i]` é o filtro da
 /// fonte `i`; o resto fica no WHERE, avaliado depois do join.
-pub(crate) fn empurrar_filtro(
+pub(crate) fn push_down_filter(
     select: &Select,
-    juncao: &Juncao,
+    join: &JoinView,
 ) -> (Vec<Option<Expr>>, Option<Expr>) {
-    let mut pre: Vec<Option<Expr>> = vec![None; juncao.fontes.len()];
-    let mut resto: Vec<Expr> = Vec::new();
-    let mut conjuntos = Vec::new();
+    let mut pre: Vec<Option<Expr>> = vec![None; join.sources.len()];
+    let mut rest: Vec<Expr> = Vec::new();
+    let mut sets = Vec::new();
     if let Some(f) = &select.filter {
-        separar_and(f, &mut conjuntos);
+        split_and(f, &mut sets);
     }
-    for c in conjuntos {
-        let idxs: Vec<Option<usize>> = colunas_de(&c)
+    for c in sets {
+        let idxs: Vec<Option<usize>> = columns_of(&c)
             .iter()
-            .map(|nome| {
-                let alias = nome.split_once('.').map_or(nome.as_str(), |(a, _)| a);
-                juncao.fontes.iter().position(|f| f.alias == alias)
+            .map(|name| {
+                let alias = name.split_once('.').map_or(name.as_str(), |(a, _)| a);
+                join.sources.iter().position(|f| f.alias == alias)
             })
             .collect();
-        let unico = match idxs.as_slice() {
+        let unique_only = match idxs.as_slice() {
             [Some(i), rest @ ..] if rest.iter().all(|x| *x == Some(*i)) => Some(*i),
             _ => None,
         };
         // Sem coluna, o conjunto é constante: fica no WHERE.
-        let aceita = |i: usize| i == 0 || select.joins[i - 1].kind == JoinKind::Inner;
-        match unico {
-            Some(i) if aceita(i) => {
+        let accepts = |i: usize| i == 0 || select.joins[i - 1].kind == JoinKind::Inner;
+        match unique_only {
+            Some(i) if accepts(i) => {
                 pre[i] = Some(match pre[i].take() {
                     None => c,
-                    Some(antes) => Expr::And(Box::new(antes), Box::new(c)),
+                    Some(before) => Expr::And(Box::new(before), Box::new(c)),
                 });
             }
-            _ => resto.push(c),
+            _ => rest.push(c),
         }
     }
-    let resto = resto
+    let rest = rest
         .into_iter()
         .reduce(|a, b| Expr::And(Box::new(a), Box::new(b)));
-    (pre, resto)
+    (pre, rest)
 }
 
-fn separar_and(e: &Expr, saida: &mut Vec<Expr>) {
+fn split_and(e: &Expr, output: &mut Vec<Expr>) {
     match e {
         Expr::And(a, b) => {
-            separar_and(a, saida);
-            separar_and(b, saida);
+            split_and(a, output);
+            split_and(b, output);
         }
-        outro => saida.push(outro.clone()),
+        other => output.push(other.clone()),
     }
 }
 
 /// Nomes de coluna citados pela expressão.
-fn colunas_de(e: &Expr) -> Vec<String> {
+fn columns_of(e: &Expr) -> Vec<String> {
     let acc = std::cell::RefCell::new(Vec::new());
     crate::exec::any_node(e, &|n| {
         if let Expr::Column(c) = n {
@@ -231,33 +231,33 @@ fn colunas_de(e: &Expr) -> Vec<String> {
 }
 
 /// Linhas de uma fonte que passam pelo filtro empurrado. Sem filtro, devolve as linhas.
-fn filtra_fonte(
+fn filter_source(
     rows: &[Vec<Value>],
-    f: &Fonte,
+    f: &Source,
     pred: Option<&Expr>,
     cols: &[Column],
 ) -> Result<Vec<Vec<Value>>> {
     let Some(p) = pred else {
         return Ok(rows.to_vec());
     };
-    let ate = f.offset + f.largura;
-    let mut saida = Vec::new();
+    let until = f.offset + f.width;
+    let mut output = Vec::new();
     for r in rows {
         // A expressão usa posições da tabela virtual: a linha da fonte vai no seu offset.
-        let mut virtual_row = vec![Value::Null; ate];
+        let mut virtual_row = vec![Value::Null; until];
         for (dst, v) in virtual_row[f.offset..].iter_mut().zip(r) {
             *dst = v.clone();
         }
-        if passes(&eval(p, &virtual_row, &cols[..ate])?) {
-            saida.push(r.clone());
+        if passes(&eval(p, &virtual_row, &cols[..until])?) {
+            output.push(r.clone());
         }
     }
-    Ok(saida)
+    Ok(output)
 }
 
-pub(crate) fn linhas_juntadas(
+pub(crate) fn joined_rows(
     select: &Select,
-    juncao: &Juncao,
+    join: &JoinView,
     db: &Database,
     session: &Session,
     pre: &[Option<Expr>],
@@ -267,75 +267,75 @@ pub(crate) fn linhas_juntadas(
         .as_ref()
         .ok_or_else(|| Error::new(sqlstate::SYNTAX_ERROR, "JOIN sem tabela no FROM"))?;
     let t0 = db.table_to_read(base, session.search_path(), session.database())?;
-    let cols_vista = juncao.vista.columns.as_slice();
-    let mut linhas: Vec<Vec<Value>> =
-        filtra_fonte(t0.rows(), &juncao.fontes[0], pre[0].as_ref(), cols_vista)?;
+    let cols_vista = join.vista.columns.as_slice();
+    let mut rows: Vec<Vec<Value>> =
+        filter_source(t0.rows(), &join.sources[0], pre[0].as_ref(), cols_vista)?;
 
-    for (j, join) in select.joins.iter().enumerate() {
-        let t = db.table_to_read(&join.table, session.search_path(), session.database())?;
-        let f = &juncao.fontes[j + 1];
-        let ate = f.offset + f.largura;
-        let cols = &juncao.vista.columns[..ate];
-        let direitas = filtra_fonte(t.rows(), f, pre[j + 1].as_ref(), cols)?;
-        let mut novas: Vec<Vec<Value>> = Vec::new();
-        for esq in &linhas {
-            let mut casou = false;
-            for dir in &direitas {
-                let mut junta = Vec::with_capacity(ate);
-                junta.extend_from_slice(esq);
-                junta.extend_from_slice(dir);
-                let ok = match &join.on {
+    for (j, joined_ast) in select.joins.iter().enumerate() {
+        let t = db.table_to_read(&joined_ast.table, session.search_path(), session.database())?;
+        let f = &join.sources[j + 1];
+        let until = f.offset + f.width;
+        let cols = &join.vista.columns[..until];
+        let right_side = filter_source(t.rows(), f, pre[j + 1].as_ref(), cols)?;
+        let mut new_rows: Vec<Vec<Value>> = Vec::new();
+        for lhs in &rows {
+            let mut matched = false;
+            for dir in &right_side {
+                let mut joined = Vec::with_capacity(until);
+                joined.extend_from_slice(lhs);
+                joined.extend_from_slice(dir);
+                let ok = match &joined_ast.on {
                     None => true,
-                    Some(on) => passes(&eval(on, &junta, cols)?),
+                    Some(on) => passes(&eval(on, &joined, cols)?),
                 };
                 if ok {
-                    casou = true;
-                    novas.push(junta);
+                    matched = true;
+                    new_rows.push(joined);
                 }
             }
-            if !casou && join.kind == JoinKind::Left {
-                let mut junta = esq.clone();
-                junta.extend(std::iter::repeat_n(Value::Null, f.largura));
-                novas.push(junta);
+            if !matched && joined_ast.kind == JoinKind::Left {
+                let mut joined = lhs.clone();
+                joined.extend(std::iter::repeat_n(Value::Null, f.width));
+                new_rows.push(joined);
             }
         }
-        linhas = novas;
+        rows = new_rows;
     }
-    Ok(linhas)
+    Ok(rows)
 }
 
 /// Expressão do item de projeção cujo nome de saída é `nome`. Igual em todos os itens que casam;
 /// itens diferentes com o mesmo nome dão `42702`, como no Postgres.
-fn expr_de_saida(projecao: &[SelectItem], nome: &str) -> Result<Option<Expr>> {
-    let mut achadas: Vec<&Expr> = Vec::new();
-    for item in projecao {
+fn output_expr(projection: &[SelectItem], name: &str) -> Result<Option<Expr>> {
+    let mut found_rows: Vec<&Expr> = Vec::new();
+    for item in projection {
         if let SelectItem::Expr { expr, alias } = item {
-            let nome_saida = match (alias, expr) {
+            let output_name = match (alias, expr) {
                 (Some(a), _) => a.as_str(),
                 (None, Expr::Column(c)) => c.rsplit('.').next().unwrap_or(c),
                 _ => continue,
             };
-            if nome_saida == nome {
-                achadas.push(expr);
+            if output_name == name {
+                found_rows.push(expr);
             }
         }
     }
-    match achadas.split_first() {
+    match found_rows.split_first() {
         None => Ok(None),
-        Some((primeira, resto)) => {
-            if resto.iter().any(|e| e != primeira) {
+        Some((first, rest)) => {
+            if rest.iter().any(|e| e != first) {
                 return Err(Error::new(
                     sqlstate::AMBIGUOUS_COLUMN,
-                    format!("ORDER BY \"{nome}\" is ambiguous"),
+                    format!("ORDER BY \"{name}\" is ambiguous"),
                 ));
             }
-            Ok(Some((*primeira).clone()))
+            Ok(Some((*first).clone()))
         }
     }
 }
 
-fn colunas_da_fonte(f: &Fonte) -> Vec<SelectItem> {
-    f.colunas
+fn source_columns(f: &Source) -> Vec<SelectItem> {
+    f.columns
         .iter()
         .map(|c| SelectItem::Expr {
             expr: Expr::Column(format!("{}.{c}", f.alias)),
@@ -344,8 +344,8 @@ fn colunas_da_fonte(f: &Fonte) -> Vec<SelectItem> {
         .collect()
 }
 
-fn fonte_por_alias<'a>(fontes: &'a [Fonte], alias: &str) -> Result<&'a Fonte> {
-    fontes.iter().find(|f| f.alias == alias).ok_or_else(|| {
+fn source_by_alias<'a>(sources: &'a [Source], alias: &str) -> Result<&'a Source> {
+    sources.iter().find(|f| f.alias == alias).ok_or_else(|| {
         Error::new(
             sqlstate::UNDEFINED_TABLE,
             format!("missing FROM-clause entry for table \"{alias}\""),
@@ -354,46 +354,46 @@ fn fonte_por_alias<'a>(fontes: &'a [Fonte], alias: &str) -> Result<&'a Fonte> {
 }
 
 /// Reescreve as colunas de uma expressão para a forma `alias.coluna`.
-fn reescrever(e: &mut Expr, fontes: &[Fonte]) -> Result<()> {
-    let mut erro = None;
+fn rewrite(e: &mut Expr, sources: &[Source]) -> Result<()> {
+    let mut error = None;
     visit_mut(e, &mut |node| {
-        if erro.is_some() {
+        if error.is_some() {
             return;
         }
-        if let Expr::Column(nome) = node {
-            match resolver_nome(nome, fontes) {
-                Ok(novo) => *nome = novo,
-                Err(err) => erro = Some(err),
+        if let Expr::Column(name) = node {
+            match resolve_name(name, sources) {
+                Ok(new_item) => *name = new_item,
+                Err(err) => error = Some(err),
             }
         }
     });
-    erro.map_or(Ok(()), Err)
+    error.map_or(Ok(()), Err)
 }
 
-fn resolver_nome(nome: &str, fontes: &[Fonte]) -> Result<String> {
-    if let Some((alias, coluna)) = nome.split_once('.') {
-        let f = fonte_por_alias(fontes, alias)?;
-        if !f.colunas.iter().any(|c| c == coluna) {
+fn resolve_name(name: &str, sources: &[Source]) -> Result<String> {
+    if let Some((alias, column)) = name.split_once('.') {
+        let f = source_by_alias(sources, alias)?;
+        if !f.columns.iter().any(|c| c == column) {
             return Err(Error::new(
                 sqlstate::UNDEFINED_COLUMN,
-                format!("column \"{nome}\" does not exist"),
+                format!("column \"{name}\" does not exist"),
             ));
         }
-        return Ok(nome.to_owned());
+        return Ok(name.to_owned());
     }
-    let achadas: Vec<&Fonte> = fontes
+    let found_rows: Vec<&Source> = sources
         .iter()
-        .filter(|f| f.colunas.iter().any(|c| c == nome))
+        .filter(|f| f.columns.iter().any(|c| c == name))
         .collect();
-    match achadas.as_slice() {
+    match found_rows.as_slice() {
         [] => Err(Error::new(
             sqlstate::UNDEFINED_COLUMN,
-            format!("column \"{nome}\" does not exist"),
+            format!("column \"{name}\" does not exist"),
         )),
-        [f] => Ok(format!("{}.{nome}", f.alias)),
+        [f] => Ok(format!("{}.{name}", f.alias)),
         _ => Err(Error::new(
             sqlstate::AMBIGUOUS_COLUMN,
-            format!("column reference \"{nome}\" is ambiguous"),
+            format!("column reference \"{name}\" is ambiguous"),
         )),
     }
 }

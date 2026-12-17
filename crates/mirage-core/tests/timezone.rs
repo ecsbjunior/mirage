@@ -3,7 +3,7 @@
 use mirage_core::{Database, Expr, Session, Statement, Value, bind, execute, prepare};
 
 #[test]
-fn set_config_com_parametros_define_o_fuso() {
+fn set_config_with_params_sets_tz() {
     let mut db = Database::new();
     let mut s = Session::new();
     let stmt = Statement::SetConfig {
@@ -19,7 +19,7 @@ fn set_config_com_parametros_define_o_fuso() {
 }
 
 #[test]
-fn set_config_com_fuso_invalido_falha_com_22023() {
+fn set_config_with_invalid_tz_fails_with_22023() {
     let mut db = Database::new();
     let mut s = Session::new();
     let stmt = Statement::SetConfig {

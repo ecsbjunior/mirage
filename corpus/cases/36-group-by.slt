@@ -1,5 +1,5 @@
 # GROUP BY, HAVING, DISTINCT e DISTINCT ON. Conferido contra o PostgreSQL 17.
-# limpar: gv, lj
+# clean: gv, lj
 
 statement ok
 CREATE TABLE gv (id int4 PRIMARY KEY, cat text, loja int4, valor int4);

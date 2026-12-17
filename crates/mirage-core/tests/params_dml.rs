@@ -34,7 +34,7 @@ fn param(n: usize) -> Expr {
     Expr::Param(n)
 }
 
-fn id_igual(n: usize) -> Expr {
+fn id_equal(n: usize) -> Expr {
     Expr::Compare {
         op: CmpOp::Eq,
         left: Box::new(Expr::Column("id".into())),
@@ -43,12 +43,12 @@ fn id_igual(n: usize) -> Expr {
 }
 
 #[test]
-fn update_infere_tipos_das_colunas_alvo_e_do_where() {
+fn update_infers_types_from_target_and_where_columns() {
     let (db, s) = banco();
     let stmt = Statement::Update {
         table: TableName::unqualified("p"),
         assignments: vec![("nome".into(), param(1)), ("nota".into(), param(2))],
-        filter: Some(id_igual(3)),
+        filter: Some(id_equal(3)),
         from: None,
     };
     let p = prepare(&db, &s, stmt, &[]).unwrap();
@@ -59,7 +59,7 @@ fn update_infere_tipos_das_colunas_alvo_e_do_where() {
 }
 
 #[test]
-fn update_com_bind_coage_o_valor_para_o_tipo_da_coluna() {
+fn update_bind_coerces_value_to_column_type() {
     let (mut db, mut s) = banco();
     execute(
         &mut db,
@@ -79,7 +79,7 @@ fn update_com_bind_coage_o_valor_para_o_tipo_da_coluna() {
     let stmt = Statement::Update {
         table: TableName::unqualified("p"),
         assignments: vec![("nome".into(), param(1)), ("nota".into(), param(2))],
-        filter: Some(id_igual(3)),
+        filter: Some(id_equal(3)),
         from: None,
     };
     let p = prepare(&db, &s, stmt, &[]).unwrap();
@@ -120,29 +120,29 @@ fn update_com_bind_coage_o_valor_para_o_tipo_da_coluna() {
 }
 
 #[test]
-fn delete_infere_int4_no_where() {
+fn delete_infers_int4_in_where() {
     let (db, s) = banco();
     let stmt = Statement::Delete {
         table: TableName::unqualified("p"),
-        filter: Some(id_igual(1)),
+        filter: Some(id_equal(1)),
     };
     let p = prepare(&db, &s, stmt, &[]).unwrap();
     assert_eq!(p.param_types, vec![DataType::Int4]);
 }
 
 #[test]
-fn quantidade_errada_de_valores_da_08p01() {
+fn wrong_number_of_values_raises_08p01() {
     let (db, s) = banco();
     let stmt = Statement::Delete {
         table: TableName::unqualified("p"),
-        filter: Some(id_igual(1)),
+        filter: Some(id_equal(1)),
     };
     let p = prepare(&db, &s, stmt, &[]).unwrap();
     assert_eq!(bind(&p, vec![]).unwrap_err().code(), "08P01");
 }
 
 #[test]
-fn describe_checa_update_estaticamente() {
+fn describe_checks_update_statically() {
     let (db, s) = banco();
     let stmt = Statement::Update {
         table: TableName::unqualified("p"),
@@ -154,7 +154,7 @@ fn describe_checa_update_estaticamente() {
     assert_eq!(err.code(), "42703");
     let ok = Statement::Delete {
         table: TableName::unqualified("p"),
-        filter: Some(id_igual(1)),
+        filter: Some(id_equal(1)),
     };
     assert!(mirage_core::describe(&db, &s, &ok).unwrap().is_empty());
 }

@@ -1,5 +1,5 @@
 # date_part e date_trunc, com GROUP BY por hora. Conferido contra o PostgreSQL 17.
-# limpar: dp
+# clean: dp
 
 statement ok
 CREATE TABLE dp (id int4 PRIMARY KEY, ts timestamp, tz timestamptz, v int4);

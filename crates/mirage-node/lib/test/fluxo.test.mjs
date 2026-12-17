@@ -18,16 +18,16 @@ test('fluxo completo do critério de testável', () => {
   const ins = db.query("INSERT INTO usuarios VALUES (1, 'Ana', true), (2, NULL, false);");
   assert.equal(ins.command, 'INSERT 0 2');
 
-  const filtrado = db.query('SELECT id, nome FROM usuarios WHERE ativo = true;');
-  assert.deepEqual(filtrado.rows, [{ id: 1, nome: 'Ana' }]);
-  assert.deepEqual(filtrado.fields, [
+  const filtered = db.query('SELECT id, nome FROM usuarios WHERE ativo = true;');
+  assert.deepEqual(filtered.rows, [{ id: 1, nome: 'Ana' }]);
+  assert.deepEqual(filtered.fields, [
     { name: 'id', type: 'integer' },
     { name: 'nome', type: 'text' },
   ]);
 
-  const todas = db.query('SELECT * FROM teste_1.usuarios;');
-  assert.equal(todas.rowCount, 2);
-  assert.deepEqual(todas.rows[1], { id: 2, nome: null, ativo: false });
+  const all = db.query('SELECT * FROM teste_1.usuarios;');
+  assert.equal(all.rowCount, 2);
+  assert.deepEqual(all.rows[1], { id: 2, nome: null, ativo: false });
 
   db.query('SET search_path TO teste_2;');
   assert.throws(() => db.query('SELECT * FROM usuarios;'), (err) => err.code === '42P01');

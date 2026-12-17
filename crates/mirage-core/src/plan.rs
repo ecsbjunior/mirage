@@ -146,11 +146,11 @@ pub enum SelectItem {
     },
 }
 
-/// `SELECT DISTINCT` (`Todos`) ou `DISTINCT ON (expr, ...)` (`Em`).
+/// `SELECT DISTINCT` (`All`) ou `DISTINCT ON (expr, ...)` (`DistinctOn`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Distinct {
-    Todos,
-    Em(Vec<Expr>),
+    All,
+    DistinctOn(Vec<Expr>),
 }
 
 /// Tipo de junção. `CROSS JOIN` é `Inner` sem `on`.
@@ -169,14 +169,14 @@ pub struct Join {
     pub on: Option<Expr>,
     /// Tabela derivada (`JOIN (SELECT ...) AS x`). Antes da execução, vira uma tabela registrada
     /// e `table` aponta para ela.
-    pub sub: Option<Box<Consulta>>,
+    pub sub: Option<Box<Query>>,
 }
 
 /// Consulta que alimenta uma tabela derivada: um SELECT, ou um `UNION ALL` de SELECTs.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Consulta {
+pub enum Query {
     Select(Box<Select>),
-    UniaoTodos(Vec<Select>),
+    UnionAll(Vec<Select>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -188,10 +188,10 @@ pub struct OrderBy {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Select {
     pub from: Option<TableName>,
-    /// Alias da tabela do FROM. Sem JOIN, o alias some na tradução (`normalizar_alias`).
+    /// Alias da tabela do FROM. Sem JOIN, o alias some na tradução (`normalize_alias`).
     pub from_alias: Option<String>,
     /// `FROM (SELECT ...) AS x`. Com esta origem, `from` fica vazio até a materialização.
-    pub from_sub: Option<Box<Consulta>>,
+    pub from_sub: Option<Box<Query>>,
     /// Tabelas juntadas depois do FROM, em ordem. Vazio em consulta de tabela única.
     pub joins: Vec<Join>,
     /// Expressões do GROUP BY. Vazio quando não há agrupamento.
@@ -216,12 +216,12 @@ pub struct UniqueSpec {
 }
 
 /// O que acontece com a linha filha quando a linha referenciada some.
-/// `RESTRICT` e `NO ACTION` são o mesmo comportamento aqui: `SemAcao`.
+/// `RESTRICT` e `NO ACTION` são o mesmo comportamento aqui: `NoAction`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Acao {
-    SemAcao,
-    Cascata,
-    NulSetado,
+pub enum FkAction {
+    NoAction,
+    Cascade,
+    SetNull,
 }
 
 /// `FOREIGN KEY (colunas) REFERENCES tabela (colunas)` pedida em `CREATE` ou `ALTER`.
@@ -232,7 +232,7 @@ pub struct ForeignKeySpec {
     pub columns: Vec<String>,
     pub ref_table: TableName,
     pub ref_columns: Option<Vec<String>>,
-    pub on_delete: Acao,
+    pub on_delete: FkAction,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -402,7 +402,7 @@ pub(crate) fn for_each_root_mut(s: &mut Select, f: &mut dyn FnMut(&mut Expr)) {
     if let Some(e) = &mut s.having {
         f(e);
     }
-    if let Some(Distinct::Em(exprs)) = &mut s.distinct {
+    if let Some(Distinct::DistinctOn(exprs)) = &mut s.distinct {
         for e in exprs {
             f(e);
         }
@@ -440,11 +440,11 @@ pub(crate) fn for_each_expr_mut(stmt: &mut Statement, f: &mut dyn FnMut(&mut Exp
                 }
             }
             if let Some(OnConflict {
-                action: ConflictAction::DoUpdate(atribuicoes),
+                action: ConflictAction::DoUpdate(assignment_list),
                 ..
             }) = on_conflict
             {
-                for (_, e) in atribuicoes {
+                for (_, e) in assignment_list {
                     f(e);
                 }
             }

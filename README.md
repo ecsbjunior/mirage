@@ -94,7 +94,7 @@ const a = m.createKnex({ searchPath: ['suite_a'] });
 await a.raw('create schema suite_a');
 ```
 
-Detalhes da API, incluindo `conversores` (conversão de tipos por OID), estão em [`crates/mirage-node/README.md`](crates/mirage-node/README.md).
+Detalhes da API, incluindo `typeParsers` (conversão de tipos por OID), estão em [`crates/mirage-node/README.md`](crates/mirage-node/README.md).
 
 ## Uso em Rust
 
@@ -179,10 +179,10 @@ Para conferir os casos contra um PostgreSQL 17 de verdade:
 
 ```sh
 MIRAGE_PG_URL=postgres://usuario:senha@localhost:5432/mirage_fidelity \
-  cargo test -p mirage-sql --test fidelidade
+  cargo test -p mirage-sql --test fidelity
 ```
 
-Sem `MIRAGE_PG_URL`, o teste é pulado. Use um banco dedicado: o teste apaga tabelas com os nomes usados no corpus (listados em `# limpar:`) e as deixa até a próxima execução. Registros com `# skip: postgres` são recusas próprias do mirage e não são conferidos.
+Sem `MIRAGE_PG_URL`, o teste é pulado. Use um banco dedicado: o teste apaga tabelas com os nomes usados no corpus (listados em `# clean:`) e as deixa até a próxima execução. Registros com `# skip: postgres` são recusas próprias do mirage e não são conferidos.
 
 ### Adicionando um caso ao corpus
 
@@ -202,7 +202,7 @@ SELECT count(*) FROM t
 ```
 
 - `statement ok` / `statement error <SQLSTATE>` para comandos; `query <tipos>` seguido de `----` e do resultado esperado.
-- Diretivas no cabeçalho: `# transacao-propria` (o arquivo faz `BEGIN`/`ROLLBACK` por conta própria), `# limpar: t1, t2` (tabelas apagadas antes do arquivo rodar), `# skip: postgres` (não conferir no PostgreSQL).
+- Diretivas no cabeçalho: `# own-transaction` (o arquivo faz `BEGIN`/`ROLLBACK` por conta própria), `# clean: t1, t2` (tabelas apagadas antes do arquivo rodar), `# skip: postgres` (não conferir no PostgreSQL).
 - Escreva o resultado esperado conferindo no PostgreSQL 17 antes de commitar. Uma divergência aparece como `arquivo.slt:linha`.
 
 ## Benchmark
@@ -210,10 +210,10 @@ SELECT count(*) FROM t
 ```sh
 cd crates/mirage-node
 npm run bench                               # build de release, portão de equivalência, medições e relatório
-npm run bench -- --rapido                   # só valida o fluxo, com poucas rodadas: não é número final
+npm run bench -- --fast                   # só valida o fluxo, com poucas rodadas: não é número final
 ```
 
-O benchmark compara o mirage com o pg-mem no caminho knex em processo. Não roda em `npm test` e o resultado depende da máquina e da carga. O relatório sai em `crates/mirage-node/bench/resultados/` (ignorado pelo git) com máquina, versões, tempos, GC e memória. A execução completa demorou cerca de 8 minutos na última medição; o padrão grava `bench/resultados/ultimo.md`, então use `--saida` para não sobrescrever um relatório anterior. O plano está em [`docs/PLANO-BENCH.md`](docs/PLANO-BENCH.md).
+O benchmark compara o mirage com o pg-mem no caminho knex em processo. Não roda em `npm test` e o resultado depende da máquina e da carga. O relatório sai em `crates/mirage-node/bench/resultados/` (ignorado pelo git) com máquina, versões, tempos, GC e memória. A execução completa demorou cerca de 8 minutos na última medição; o padrão grava `bench/resultados/ultimo.md`, então use `--output` para não sobrescrever um relatório anterior. O plano está em [`docs/PLANO-BENCH.md`](docs/PLANO-BENCH.md).
 
 ## Estrutura do repositório
 

@@ -1,5 +1,5 @@
 # sum(bigint) dá numeric: soma exata, sem estourar bigint. Conferido contra o PostgreSQL 17.
-# limpar: sb1
+# clean: sb1
 
 statement ok
 CREATE TABLE sb1 (id int4 PRIMARY KEY, v int8, qtd int4);

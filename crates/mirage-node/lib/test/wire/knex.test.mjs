@@ -3,20 +3,20 @@
 import { after } from 'node:test';
 import knexFabrica from 'knex';
 import { Mirage } from '../../index.js';
-import { registrarSuiteKnex } from '../knex-suite.mjs';
+import { registerKnexSuite } from '../knex-suite.mjs';
 
 // Um banco e um servidor por arquivo, fechados ao fim do arquivo.
-const banco = new Mirage();
-const servidor = await banco.listen({ port: 0 });
-after(() => servidor.close());
+const mirageDb = new Mirage();
+const server = await mirageDb.listen({ port: 0 });
+after(() => server.close());
 
-registrarSuiteKnex('protocolo', {
-  criar: async (config = {}) =>
+registerKnexSuite('protocolo', {
+  createFn: async (config = {}) =>
     knexFabrica({
       client: 'pg',
-      connection: { host: '127.0.0.1', port: servidor.port, user: 'teste', database: 'mirage' },
+      connection: { host: '127.0.0.1', port: server.port, user: 'teste', database: 'mirage' },
       pool: { min: 0, max: 3 },
       ...config,
     }),
-  destruir: async (knex) => knex.destroy(),
+  destroyFn: async (knex) => knex.destroy(),
 });

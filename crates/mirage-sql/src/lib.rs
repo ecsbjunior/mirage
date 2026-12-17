@@ -3,8 +3,8 @@
 use mirage_core::catalog::{Column, ColumnDefault, TableName};
 use mirage_core::error::sqlstate;
 use mirage_core::plan::{
-    Acao, AggFunc, AlterOp, ArithOp, ConflictAction, Consulta, Distinct, Expr, ForeignKeySpec,
-    Join, JoinKind, OnConflict, OrderBy, Select, SelectItem, Statement, UniqueSpec,
+    AggFunc, AlterOp, ArithOp, ConflictAction, Distinct, Expr, FkAction, ForeignKeySpec, Join,
+    JoinKind, OnConflict, OrderBy, Query, Select, SelectItem, Statement, UniqueSpec,
 };
 use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
 use sqlparser::ast::{
@@ -187,19 +187,19 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 .collect::<Result<Vec<_>>>()?;
             let mut uniques = Vec::new();
             let mut fks = Vec::new();
-            for coluna in &ct.columns {
-                uniques.extend(column_uniques(coluna)?);
-                fks.extend(column_fks(coluna)?);
+            for column in &ct.columns {
+                uniques.extend(column_uniques(column)?);
+                fks.extend(column_fks(column)?);
             }
             // Uma chave por tabela: conta as de coluna (inline) e as de tabela.
             let table_name = table_name(&ct.name)?;
-            let mut chaves = columns.iter().filter(|c| c.primary_key).count();
-            chaves += ct
+            let mut keys = columns.iter().filter(|c| c.primary_key).count();
+            keys += ct
                 .constraints
                 .iter()
                 .filter(|c| matches!(c, ast::TableConstraint::PrimaryKey(_)))
                 .count();
-            if chaves > 1 {
+            if keys > 1 {
                 return Err(Error::new(
                     sqlstate::INVALID_TABLE_DEFINITION,
                     format!(
@@ -249,7 +249,7 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
         }
         S::CreateIndex(ast::CreateIndex {
             name,
-            table_name: tabela,
+            table_name: table,
             using,
             columns,
             unique,
@@ -262,8 +262,8 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             index_options,
             ..
         }) => {
-            let metodo_padrao = matches!(using, None | Some(ast::IndexType::BTree));
-            if !metodo_padrao
+            let default_method = matches!(using, None | Some(ast::IndexType::BTree));
+            if !default_method
                 || concurrently
                 || !include.is_empty()
                 || nulls_distinct.is_some()
@@ -275,7 +275,7 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             let predicate = predicate.as_ref().map(expr).transpose()?.map(Box::new);
             Ok(Statement::CreateIndex {
                 name: name.as_ref().map(single_name).transpose()?,
-                table: table_name(&tabela)?,
+                table: table_name(&table)?,
                 columns: index_columns(&columns)?,
                 unique,
                 if_not_exists,
@@ -294,14 +294,14 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             }
             let from = match &up.from {
                 None => None,
-                Some(ast::UpdateTableFromKind::AfterSet(fontes)) => {
-                    let [fonte] = fontes.as_slice() else {
+                Some(ast::UpdateTableFromKind::AfterSet(sources)) => {
+                    let [source] = sources.as_slice() else {
                         return unsupported("UPDATE ... FROM com mais de uma fonte");
                     };
-                    if !fonte.joins.is_empty() {
+                    if !source.joins.is_empty() {
                         return unsupported("UPDATE ... FROM com JOIN");
                     }
-                    let (table, alias, sub) = fonte_do_from(&fonte.relation)?;
+                    let (table, alias, sub) = source_of_from(&source.relation)?;
                     let table = table.unwrap_or_else(|| TableName {
                         schema: None,
                         name: alias.clone().unwrap_or_default(),
@@ -412,10 +412,12 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             let TableObject::TableName(name) = &ins.table else {
                 return unsupported("INSERT em função ou subconsulta de tabela");
             };
-            let tabela = table_name(name)?;
+            let table = table_name(name)?;
             let on_conflict = match &ins.on {
                 None => None,
-                Some(ast::OnInsert::OnConflict(oc)) => Some(on_conflict(oc, &tabela)?),
+                Some(ast::OnInsert::OnConflict(on_conflict_clause)) => {
+                    Some(on_conflict(on_conflict_clause, &table)?)
+                }
                 Some(_) => return unsupported("INSERT ... ON DUPLICATE KEY UPDATE"),
             };
             let columns = if ins.columns.is_empty() {
@@ -447,7 +449,7 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                 .collect::<Result<Vec<_>>>()?;
             with_returning(
                 Statement::Insert {
-                    table: tabela,
+                    table,
                     columns,
                     rows,
                     on_conflict,
@@ -463,28 +465,28 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
 /// Traduz o SELECT de uma consulta. Antes, normaliza os qualificadores, sem entrar nas
 /// subconsultas (IN e FROM): elas têm escopo próprio.
 /// A projeção do SELECT chama alguma função de agregação.
-fn tem_agregado(s: &ast::Select) -> bool {
-    let mut achou = false;
+fn has_aggregate(s: &ast::Select) -> bool {
+    let mut found_any = false;
     let _ = sqlparser::ast::visit_expressions(&s.projection, |x: &ast::Expr| {
         if let ast::Expr::Function(f) = x
             && is_aggregate_name(f)
         {
-            achou = true;
+            found_any = true;
         }
         std::ops::ControlFlow::<()>::Continue(())
     });
-    achou
+    found_any
 }
 
-fn traduzir_corpo(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Result<Select> {
-    let guardadas = esconder_subconsultas(s, ordem);
-    normalizar_alias(s, ordem)?;
-    restaurar_subconsultas(s, ordem, guardadas);
+fn translate_body(s: &mut ast::Select, order: &mut Option<ast::OrderBy>) -> Result<Select> {
+    let saved = hide_subqueries(s, order);
+    normalize_alias(s, order)?;
+    restore_subqueries(s, order, saved);
     translate_select(s.clone())
 }
 
 /// Consulta de uma derivada (`FROM (...)`): um SELECT, ou um `UNION ALL` de SELECTs.
-fn consulta_de_query(q: ast::Query) -> Result<Consulta> {
+fn query_from_query(q: ast::Query) -> Result<Query> {
     let ast::Query {
         with,
         body,
@@ -505,9 +507,9 @@ fn consulta_de_query(q: ast::Query) -> Result<Consulta> {
         {
             return unsupported("WITH, ORDER BY ou LIMIT em UNION");
         }
-        let mut ramos = Vec::new();
-        ramos_uniao(*body, &mut ramos)?;
-        return Ok(Consulta::UniaoTodos(ramos));
+        let mut branches = Vec::new();
+        union_branches(*body, &mut branches)?;
+        return Ok(Query::UnionAll(branches));
     }
     let q = ast::Query {
         with,
@@ -522,35 +524,35 @@ fn consulta_de_query(q: ast::Query) -> Result<Consulta> {
         pipe_operators: Vec::new(),
     };
     match translate_query(q)? {
-        Statement::Select(s) => Ok(Consulta::Select(s)),
+        Statement::Select(s) => Ok(Query::Select(s)),
         _ => unsupported("subconsulta no FROM"),
     }
 }
 
 /// Junta os ramos de um `UNION ALL` aninhado. Qualquer outro operador fica de fora.
-fn ramos_uniao(corpo: SetExpr, ramos: &mut Vec<Select>) -> Result<()> {
-    match corpo {
+fn union_branches(body_text: SetExpr, branches: &mut Vec<Select>) -> Result<()> {
+    match body_text {
         SetExpr::SetOperation {
             op: ast::SetOperator::Union,
             set_quantifier: ast::SetQuantifier::All,
             left,
             right,
         } => {
-            ramos_uniao(*left, ramos)?;
-            ramos_uniao(*right, ramos)
+            union_branches(*left, branches)?;
+            union_branches(*right, branches)
         }
-        SetExpr::Query(q) => match consulta_de_query(*q)? {
-            Consulta::Select(s) => {
-                ramos.push(*s);
+        SetExpr::Query(q) => match query_from_query(*q)? {
+            Query::Select(s) => {
+                branches.push(*s);
                 Ok(())
             }
-            Consulta::UniaoTodos(v) => {
-                ramos.extend(v);
+            Query::UnionAll(v) => {
+                branches.extend(v);
                 Ok(())
             }
         },
         SetExpr::Select(mut s) => {
-            ramos.push(traduzir_corpo(&mut s, &mut None)?);
+            branches.push(translate_body(&mut s, &mut None)?);
             Ok(())
         }
         _ => unsupported("UNION que não seja UNION ALL"),
@@ -559,7 +561,7 @@ fn ramos_uniao(corpo: SetExpr, ramos: &mut Vec<Select>) -> Result<()> {
 
 /// Derivada do FROM ou de um JOIN: a consulta e o alias (`unnamed_subquery`, como no Postgres,
 /// quando não há alias).
-fn derivada_do_from(f: &TableFactor) -> Result<(Consulta, String)> {
+fn derived_of_from(f: &TableFactor) -> Result<(Query, String)> {
     let TableFactor::Derived {
         lateral: false,
         subquery,
@@ -569,18 +571,18 @@ fn derivada_do_from(f: &TableFactor) -> Result<(Consulta, String)> {
     else {
         return unsupported("FROM com LATERAL ou função");
     };
-    let nome = match alias {
+    let name = match alias {
         Some(a) if a.columns.is_empty() => ident_name(&a.name),
         Some(_) => return unsupported("alias de subconsulta com lista de colunas"),
         // Sem alias, a derivada não tem nome para ser qualificada (como no Postgres).
         None => String::new(),
     };
-    Ok((consulta_de_query((**subquery).clone())?, nome))
+    Ok((query_from_query((**subquery).clone())?, name))
 }
 
 /// `SELECT set_config(nome, valor, local)` sem FROM: altera um GUC da sessão e devolve o valor.
 /// Sai como comando próprio, porque a avaliação de expressão não tem acesso à sessão.
-fn set_config_de(q: &ast::Query) -> Result<Option<Statement>> {
+fn set_config_of(q: &ast::Query) -> Result<Option<Statement>> {
     let ast::SetExpr::Select(sel) = q.body.as_ref() else {
         return Ok(None);
     };
@@ -593,20 +595,20 @@ fn set_config_de(q: &ast::Query) -> Result<Option<Statement>> {
     if single_name(&f.name).ok().as_deref() != Some("set_config") {
         return Ok(None);
     }
-    let ast::FunctionArguments::List(lista) = &f.args else {
+    let ast::FunctionArguments::List(list) = &f.args else {
         return Ok(None);
     };
-    let [nome, valor, local] = lista.args.as_slice() else {
+    let [name, value, local] = list.args.as_slice() else {
         return unsupported("set_config com número de argumentos diferente de 3");
     };
-    let mut lidos = Vec::with_capacity(3);
-    for arg in [nome, valor, local] {
+    let mut read = Vec::with_capacity(3);
+    for arg in [name, value, local] {
         let ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(e)) = arg else {
             return unsupported("set_config com argumento nomeado");
         };
-        lidos.push(expr(e)?);
+        read.push(expr(e)?);
     }
-    let [name, value, local] = <[Expr; 3]>::try_from(lidos)
+    let [name, value, local] = <[Expr; 3]>::try_from(read)
         .map_err(|_| Error::new(sqlstate::UNDEFINED_FUNCTION, "set_config: aridade inválida"))?;
     Ok(Some(Statement::SetConfig { name, value, local }))
 }
@@ -615,7 +617,7 @@ fn translate_query(mut q: ast::Query) -> Result<Statement> {
     if q.with.is_some() || q.fetch.is_some() || q.for_clause.is_some() {
         return unsupported("WITH, FETCH ou FOR XML/JSON em SELECT");
     }
-    if let Some(st) = set_config_de(&q)? {
+    if let Some(st) = set_config_of(&q)? {
         return Ok(st);
     }
     // `FOR UPDATE` e `FOR SHARE` simples são aceitos sem travas. O mirage não bloqueia linha:
@@ -630,31 +632,31 @@ fn translate_query(mut q: ast::Query) -> Result<Statement> {
     let SetExpr::Select(mut s) = *q.body else {
         return unsupported("SELECT com UNION, VALUES ou subconsulta");
     };
-    let select = traduzir_corpo(&mut s, &mut q.order_by)?;
+    let select = translate_body(&mut s, &mut q.order_by)?;
     // Mesmas recusas do PostgreSQL para `FOR UPDATE` em consulta agregada ou com DISTINCT.
     if !q.locks.is_empty() {
-        let motivo = if !select.group_by.is_empty() {
+        let reason = if !select.group_by.is_empty() {
             Some("GROUP BY clause")
         } else if select.distinct.is_some() {
             Some("DISTINCT clause")
         } else if select.having.is_some() {
             Some("HAVING clause")
-        } else if tem_agregado(&s) {
+        } else if has_aggregate(&s) {
             Some("aggregate functions")
         } else {
             None
         };
-        if let Some(motivo) = motivo {
+        if let Some(reason) = reason {
             return Err(Error::new(
                 sqlstate::FEATURE_NOT_SUPPORTED,
-                format!("FOR UPDATE is not allowed with {motivo}"),
+                format!("FOR UPDATE is not allowed with {reason}"),
             ));
         }
     }
 
     let order_by = match q.order_by {
         None => Vec::new(),
-        Some(ob) => match ob.kind {
+        Some(order_expr) => match order_expr.kind {
             OrderByKind::Expressions(items) => items
                 .into_iter()
                 .map(|item| {
@@ -717,9 +719,9 @@ fn projection_items(items: &[AstSelectItem]) -> Result<Vec<SelectItem>> {
             }),
             AstSelectItem::Wildcard(_) => Ok(SelectItem::Wildcard),
             AstSelectItem::QualifiedWildcard(
-                ast::SelectItemQualifiedWildcardKind::ObjectName(nome),
+                ast::SelectItemQualifiedWildcardKind::ObjectName(name),
                 _,
-            ) => match nome.0.as_slice() {
+            ) => match name.0.as_slice() {
                 [ObjectNamePart::Identifier(q)] => Ok(SelectItem::QualifiedWildcard(ident_name(q))),
                 _ => unsupported("wildcard com mais de um nível"),
             },
@@ -741,27 +743,27 @@ fn with_returning(stmt: Statement, returning: Option<&[AstSelectItem]>) -> Resul
 
 /// Com JOIN, `alias.coluna` vira um identificador `alias.coluna` (citado, para não mudar o
 /// caso). O executor resolve esse nome depois, com as fontes do FROM (ver `join.rs`).
-fn qualificar_com_join(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Result<()> {
-    let juntar = |e: &mut ast::Expr| {
-        if let ast::Expr::CompoundIdentifier(partes) = e
-            && partes.len() == 2
+fn qualify_with_join(s: &mut ast::Select, order: &mut Option<ast::OrderBy>) -> Result<()> {
+    let join = |e: &mut ast::Expr| {
+        if let ast::Expr::CompoundIdentifier(parts) = e
+            && parts.len() == 2
         {
-            let nome = format!("{}.{}", ident_name(&partes[0]), ident_name(&partes[1]));
+            let name = format!("{}.{}", ident_name(&parts[0]), ident_name(&parts[1]));
             *e = ast::Expr::Identifier(ast::Ident {
-                value: nome,
+                value: name,
                 quote_style: Some('"'),
-                span: partes[0].span,
+                span: parts[0].span,
             });
         }
         std::ops::ControlFlow::<()>::Continue(())
     };
-    let _ = sqlparser::ast::visit_expressions_mut(s, juntar);
-    let _ = sqlparser::ast::visit_expressions_mut(ordem, juntar);
+    let _ = sqlparser::ast::visit_expressions_mut(s, join);
+    let _ = sqlparser::ast::visit_expressions_mut(order, join);
     Ok(())
 }
 
 /// Tabela simples do FROM: nome e alias. Sem função, hints ou lista de colunas no alias.
-fn tabela_do_from(f: &TableFactor) -> Result<(TableName, Option<String>)> {
+fn table_of_from(f: &TableFactor) -> Result<(TableName, Option<String>)> {
     match f {
         TableFactor::Table {
             name,
@@ -783,7 +785,7 @@ fn tabela_do_from(f: &TableFactor) -> Result<(TableName, Option<String>)> {
 }
 
 /// `JOIN ... ON` (INNER ou LEFT) e `CROSS JOIN`. Outros tipos ficam de fora.
-fn join_do_ast(j: &ast::Join) -> Result<Join> {
+fn join_of_ast(j: &ast::Join) -> Result<Join> {
     use ast::JoinOperator as J;
     let on_de = |c: &ast::JoinConstraint| match c {
         ast::JoinConstraint::On(e) => expr(e),
@@ -795,7 +797,7 @@ fn join_do_ast(j: &ast::Join) -> Result<Join> {
         J::CrossJoin(_) => (JoinKind::Inner, None),
         _ => return unsupported("tipo de JOIN não suportado (só INNER, LEFT e CROSS)"),
     };
-    let (table, alias, sub) = fonte_do_from(&j.relation)?;
+    let (table, alias, sub) = source_of_from(&j.relation)?;
     let table = table.unwrap_or_else(|| TableName {
         schema: None,
         name: alias.clone().unwrap_or_default(),
@@ -829,20 +831,23 @@ fn literal_decimal(e: &ast::Expr) -> Option<String> {
 
 /// Arredonda um decimal literal para inteiro, metade para longe de zero, como o `numeric` do
 /// PostgreSQL. Só o primeiro dígito depois do ponto importa.
-fn arredonda_decimal(texto: &str) -> Option<i64> {
-    let (negativo, resto) = match texto.strip_prefix('-') {
+fn round_decimal(text: &str) -> Option<i64> {
+    let (is_negative, rest) = match text.strip_prefix('-') {
         Some(r) => (true, r),
-        None => (false, texto),
+        None => (false, text),
     };
-    let (inteiro, frac) = resto.split_once('.')?;
-    let inteiro: i64 = inteiro.parse().ok()?;
-    let primeira = frac.as_bytes().first().map_or(0, |b| b.wrapping_sub(b'0'));
-    let magnitude = inteiro.checked_add(i64::from(primeira >= 5))?;
-    Some(if negativo { -magnitude } else { magnitude })
+    let (int, frac_part) = rest.split_once('.')?;
+    let integer: i64 = int.parse().ok()?;
+    let first = frac_part
+        .as_bytes()
+        .first()
+        .map_or(0, |b| b.wrapping_sub(b'0'));
+    let magnitude = integer.checked_add(i64::from(first >= 5))?;
+    Some(if is_negative { -magnitude } else { magnitude })
 }
 
 /// Tipo de destino de um cast. Só os tipos que o mirage tem.
-fn tipo_do_cast(t: &ast::DataType) -> Result<DataType> {
+fn ty_of_cast(t: &ast::DataType) -> Result<DataType> {
     use ast::TimezoneInfo as Tz;
     Ok(match t {
         ast::DataType::Uuid => DataType::Uuid,
@@ -865,16 +870,16 @@ fn tipo_do_cast(t: &ast::DataType) -> Result<DataType> {
 /// Fonte de um FROM ou de um JOIN: uma tabela (nome e alias), ou uma derivada (consulta e alias).
 /// Para derivada, o nome da tabela fica `None`: ela só existe depois de calculada.
 #[allow(clippy::type_complexity)]
-fn fonte_do_from(
+fn source_of_from(
     f: &TableFactor,
-) -> Result<(Option<TableName>, Option<String>, Option<Box<Consulta>>)> {
+) -> Result<(Option<TableName>, Option<String>, Option<Box<Query>>)> {
     match f {
         TableFactor::Derived { .. } => {
-            let (consulta, alias) = derivada_do_from(f)?;
-            Ok((None, Some(alias), Some(Box::new(consulta))))
+            let (query, alias) = derived_of_from(f)?;
+            Ok((None, Some(alias), Some(Box::new(query))))
         }
-        outro => {
-            let (name, alias) = tabela_do_from(outro)?;
+        other => {
+            let (name, alias) = table_of_from(other)?;
             Ok((Some(name), alias, None))
         }
     }
@@ -887,42 +892,42 @@ fn fonte_do_from(
 /// derivadas do FROM. Cada corpo escondido vira um marcador com o seu número, e a restauração
 /// troca cada marcador pelo original certo. Assim a ordem em que o visitor passa pelos nós não
 /// importa, inclusive com IN dentro de IN.
-fn esconder_subconsultas(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Vec<ast::Query> {
-    let mut originais: Vec<ast::Query> = Vec::new();
+fn hide_subqueries(s: &mut ast::Select, order: &mut Option<ast::OrderBy>) -> Vec<ast::Query> {
+    let mut originals: Vec<ast::Query> = Vec::new();
     loop {
-        let mut achou = false;
-        let mut esconder = |x: &mut ast::Expr| {
+        let mut found_any = false;
+        let mut hide = |x: &mut ast::Expr| {
             if let ast::Expr::In {
                 target: ast::InTarget::Subquery(q),
                 ..
             } = x
-                && marcador_numero(q).is_none()
+                && marker_number(q).is_none()
             {
-                let k = originais.len();
-                originais.push(std::mem::replace(&mut **q, marcador(k)));
-                achou = true;
+                let k = originals.len();
+                originals.push(std::mem::replace(&mut **q, marker(k)));
+                found_any = true;
             }
             std::ops::ControlFlow::<()>::Continue(())
         };
-        let _ = sqlparser::ast::visit_expressions_mut(&mut *s, &mut esconder);
-        if let Some(ob) = ordem.as_mut() {
-            let _ = sqlparser::ast::visit_expressions_mut(ob, &mut esconder);
+        let _ = sqlparser::ast::visit_expressions_mut(&mut *s, &mut hide);
+        if let Some(order_expr) = order.as_mut() {
+            let _ = sqlparser::ast::visit_expressions_mut(order_expr, &mut hide);
         }
-        for q in relacoes_derivadas(s) {
-            if marcador_numero(q).is_none() {
-                let k = originais.len();
-                originais.push(std::mem::replace(&mut **q, marcador(k)));
-                achou = true;
+        for q in derived_relations(s) {
+            if marker_number(q).is_none() {
+                let k = originals.len();
+                originals.push(std::mem::replace(&mut **q, marker(k)));
+                found_any = true;
             }
         }
-        if !achou {
-            return originais;
+        if !found_any {
+            return originals;
         }
     }
 }
 
 /// Derivadas do FROM e dos JOINs, na ordem em que aparecem.
-fn relacoes_derivadas(s: &mut ast::Select) -> Vec<&mut Box<ast::Query>> {
+fn derived_relations(s: &mut ast::Select) -> Vec<&mut Box<ast::Query>> {
     let mut out = Vec::new();
     for t in s.from.iter_mut() {
         if let TableFactor::Derived { subquery, .. } = &mut t.relation {
@@ -937,52 +942,52 @@ fn relacoes_derivadas(s: &mut ast::Select) -> Vec<&mut Box<ast::Query>> {
     out
 }
 
-/// Desfaz `esconder_subconsultas`: repete a varredura até não sobrar marcador, porque um original
+/// Desfaz `hide_subqueries`: repete a varredura até não sobrar marcador, porque um original
 /// restaurado pode conter outros marcadores (IN dentro de IN).
-fn restaurar_subconsultas(
+fn restore_subqueries(
     s: &mut ast::Select,
-    ordem: &mut Option<ast::OrderBy>,
-    originais: Vec<ast::Query>,
+    order: &mut Option<ast::OrderBy>,
+    originals: Vec<ast::Query>,
 ) {
-    let mut originais: Vec<Option<ast::Query>> = originais.into_iter().map(Some).collect();
+    let mut originals: Vec<Option<ast::Query>> = originals.into_iter().map(Some).collect();
     loop {
-        let mut achou = false;
-        let mut restaurar = |x: &mut ast::Expr| {
+        let mut found_any = false;
+        let mut restore = |x: &mut ast::Expr| {
             if let ast::Expr::In {
                 target: ast::InTarget::Subquery(q),
                 ..
             } = x
-                && let Some(k) = marcador_numero(q)
-                && let Some(original) = originais.get_mut(k).and_then(Option::take)
+                && let Some(k) = marker_number(q)
+                && let Some(original) = originals.get_mut(k).and_then(Option::take)
             {
                 **q = original;
-                achou = true;
+                found_any = true;
             }
             std::ops::ControlFlow::<()>::Continue(())
         };
-        let _ = sqlparser::ast::visit_expressions_mut(&mut *s, &mut restaurar);
-        if let Some(ob) = ordem.as_mut() {
-            let _ = sqlparser::ast::visit_expressions_mut(ob, &mut restaurar);
+        let _ = sqlparser::ast::visit_expressions_mut(&mut *s, &mut restore);
+        if let Some(order_expr) = order.as_mut() {
+            let _ = sqlparser::ast::visit_expressions_mut(order_expr, &mut restore);
         }
-        for q in relacoes_derivadas(s) {
-            if let Some(k) = marcador_numero(q)
-                && let Some(original) = originais.get_mut(k).and_then(Option::take)
+        for q in derived_relations(s) {
+            if let Some(k) = marker_number(q)
+                && let Some(original) = originals.get_mut(k).and_then(Option::take)
             {
                 **q = original;
-                achou = true;
+                found_any = true;
             }
         }
-        if !achou {
+        if !found_any {
             return;
         }
     }
 }
 
-const MARCADOR: &str = "mirage-marcador-";
+const MARKER: &str = "mirage-marcador-";
 
 /// Consulta de marcação, usada no lugar de um corpo guardado: `SELECT 'mirage-marcador-<k>'`.
-fn marcador(k: usize) -> ast::Query {
-    match Parser::parse_sql(&PostgreSqlDialect {}, &format!("SELECT '{MARCADOR}{k}'")) {
+fn marker(k: usize) -> ast::Query {
+    match Parser::parse_sql(&PostgreSqlDialect {}, &format!("SELECT '{MARKER}{k}'")) {
         Ok(mut stmts) => match stmts.pop() {
             Some(ast::Statement::Query(q)) => *q,
             _ => unreachable!("o marcador é uma consulta"),
@@ -992,24 +997,24 @@ fn marcador(k: usize) -> ast::Query {
 }
 
 /// Número do marcador, se a consulta for um marcador de `marcador`.
-fn marcador_numero(q: &ast::Query) -> Option<usize> {
+fn marker_number(q: &ast::Query) -> Option<usize> {
     let SetExpr::Select(sel) = q.body.as_ref() else {
         return None;
     };
     let [ast::SelectItem::UnnamedExpr(ast::Expr::Value(vws))] = sel.projection.as_slice() else {
         return None;
     };
-    let ast::Value::SingleQuotedString(texto) = &vws.value else {
+    let ast::Value::SingleQuotedString(text) = &vws.value else {
         return None;
     };
-    texto.strip_prefix(MARCADOR)?.parse().ok()
+    text.strip_prefix(MARKER)?.parse().ok()
 }
 
-fn normalizar_alias(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Result<()> {
+fn normalize_alias(s: &mut ast::Select, order: &mut Option<ast::OrderBy>) -> Result<()> {
     if s.from.iter().any(|t| !t.joins.is_empty()) {
-        return qualificar_com_join(s, ordem);
+        return qualify_with_join(s, order);
     }
-    let qualificadores: Vec<String> = match s.from.as_slice() {
+    let qualifiers: Vec<String> = match s.from.as_slice() {
         [t] if t.joins.is_empty() => match &t.relation {
             TableFactor::Table { name, alias, .. } => {
                 // Com alias, o Postgres só aceita o alias como qualificador.
@@ -1031,17 +1036,17 @@ fn normalizar_alias(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Re
         _ => Vec::new(),
     };
     // Derivada no FROM sem JOIN: o alias dela é o único qualificador, e continua no plano.
-    let qualificadores = match s.from.as_slice() {
+    let qualifiers = match s.from.as_slice() {
         [t] if t.joins.is_empty() => match &t.relation {
             TableFactor::Derived { alias, .. } => match alias {
                 Some(a) => vec![ident_name(&a.name)],
                 None => Vec::new(),
             },
-            _ => qualificadores,
+            _ => qualifiers,
         },
-        _ => qualificadores,
+        _ => qualifiers,
     };
-    if qualificadores.is_empty() {
+    if qualifiers.is_empty() {
         return Ok(());
     }
     if let [t] = s.from.as_mut_slice()
@@ -1049,29 +1054,29 @@ fn normalizar_alias(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Re
     {
         *alias = None;
     }
-    let reescrever = |e: &mut ast::Expr| {
-        if let ast::Expr::CompoundIdentifier(partes) = e
-            && partes.len() == 2
-            && qualificadores.contains(&ident_name(&partes[0]))
+    let rewrite = |e: &mut ast::Expr| {
+        if let ast::Expr::CompoundIdentifier(parts) = e
+            && parts.len() == 2
+            && qualifiers.contains(&ident_name(&parts[0]))
         {
-            *e = ast::Expr::Identifier(partes[1].clone());
+            *e = ast::Expr::Identifier(parts[1].clone());
         }
         std::ops::ControlFlow::<()>::Continue(())
     };
     // `alias.*` vira `*`: com uma tabela só, é a mesma coisa.
     for item in s.projection.iter_mut() {
         if let AstSelectItem::QualifiedWildcard(
-            ast::SelectItemQualifiedWildcardKind::ObjectName(nome),
-            opcoes,
+            ast::SelectItemQualifiedWildcardKind::ObjectName(name),
+            options_list,
         ) = item
-            && let [ObjectNamePart::Identifier(q)] = nome.0.as_slice()
-            && qualificadores.contains(&ident_name(q))
+            && let [ObjectNamePart::Identifier(q)] = name.0.as_slice()
+            && qualifiers.contains(&ident_name(q))
         {
-            *item = AstSelectItem::Wildcard(opcoes.clone());
+            *item = AstSelectItem::Wildcard(options_list.clone());
         }
     }
-    let _ = sqlparser::ast::visit_expressions_mut(s, reescrever);
-    let _ = sqlparser::ast::visit_expressions_mut(ordem, reescrever);
+    let _ = sqlparser::ast::visit_expressions_mut(s, rewrite);
+    let _ = sqlparser::ast::visit_expressions_mut(order, rewrite);
     Ok(())
 }
 
@@ -1091,8 +1096,8 @@ fn translate_select(s: ast::Select) -> Result<Select> {
     let having = s.having.as_ref().map(expr).transpose()?;
     let distinct = match &s.distinct {
         None | Some(ast::Distinct::All) => None,
-        Some(ast::Distinct::Distinct) => Some(Distinct::Todos),
-        Some(ast::Distinct::On(exprs)) => Some(Distinct::Em(
+        Some(ast::Distinct::Distinct) => Some(Distinct::All),
+        Some(ast::Distinct::On(exprs)) => Some(Distinct::DistinctOn(
             exprs.iter().map(expr).collect::<Result<Vec<_>>>()?,
         )),
     };
@@ -1100,11 +1105,11 @@ fn translate_select(s: ast::Select) -> Result<Select> {
     let (from, from_alias, from_sub, joins) = match s.from.as_slice() {
         [] => (None, None, None, Vec::new()),
         [t] => {
-            let (name, alias, sub) = fonte_do_from(&t.relation)?;
+            let (name, alias, sub) = source_of_from(&t.relation)?;
             let joins = t
                 .joins
                 .iter()
-                .map(join_do_ast)
+                .map(join_of_ast)
                 .collect::<Result<Vec<_>>>()?;
             (name, alias, sub, joins)
         }
@@ -1146,19 +1151,19 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             else_result,
             ..
         } => {
-            let operando = operand.as_deref().map(expr).transpose()?;
+            let operand_expr = operand.as_deref().map(expr).transpose()?;
             let mut whens = Vec::with_capacity(conditions.len());
-            for quando in conditions {
-                let condicao = match &operando {
+            for when in conditions {
+                let condition_expr = match &operand_expr {
                     // Forma simples: `CASE x WHEN v` vira `x = v`.
                     Some(x) => Expr::Compare {
                         op: CmpOp::Eq,
                         left: Box::new(x.clone()),
-                        right: Box::new(expr(&quando.condition)?),
+                        right: Box::new(expr(&when.condition)?),
                     },
-                    None => expr(&quando.condition)?,
+                    None => expr(&when.condition)?,
                 };
-                whens.push((condicao, expr(&quando.result)?));
+                whens.push((condition_expr, expr(&when.result)?));
             }
             let default = else_result
                 .as_deref()
@@ -1172,12 +1177,12 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             data_type,
             ..
         } => {
-            let ty = tipo_do_cast(data_type)?;
+            let ty = ty_of_cast(data_type)?;
             // Literal decimal é `numeric` no PostgreSQL, que arredonda metade para longe de zero
             // (`2.5::int4` é 3). O mirage guarda o literal como float8, então arredonda aqui.
-            if let Some(texto) = literal_decimal(inner)
+            if let Some(text) = literal_decimal(inner)
                 && matches!(ty, DataType::Int2 | DataType::Int4 | DataType::Int8)
-                && let Some(r) = arredonda_decimal(&texto)
+                && let Some(r) = round_decimal(&text)
             {
                 return Ok(Expr::Cast {
                     expr: Box::new(Expr::Literal(Value::Int8(r))),
@@ -1204,10 +1209,10 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
                 negated: *negated,
             }
         }
-        E::CompoundIdentifier(partes) if partes.len() == 2 => Expr::Column(format!(
+        E::CompoundIdentifier(parts) if parts.len() == 2 => Expr::Column(format!(
             "{}.{}",
-            ident_name(&partes[0]),
-            ident_name(&partes[1])
+            ident_name(&parts[0]),
+            ident_name(&parts[1])
         )),
         E::Function(f) if is_aggregate_name(f) => aggregate_call(f)?,
         E::Function(f) if is_named(f, "coalesce") => coalesce_call(f)?,
@@ -1245,10 +1250,10 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
                 _ => return unsupported("menos unário sobre algo que não é número"),
             },
             // Sobre expressão, `-e` é `0 - e`, como no PG para tipos numéricos.
-            outra => Expr::Arith {
+            other => Expr::Arith {
                 op: ArithOp::Sub,
                 left: Box::new(Expr::Literal(Value::Int4(0))),
-                right: Box::new(expr(outra)?),
+                right: Box::new(expr(other)?),
             },
         },
         E::UnaryOp {
@@ -1294,11 +1299,11 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
                 left: Box::new(v),
                 right: Box::new(expr(high)?),
             };
-            let entre = Expr::And(Box::new(ge), Box::new(le));
+            let between = Expr::And(Box::new(ge), Box::new(le));
             if *negated {
-                Expr::Not(Box::new(entre))
+                Expr::Not(Box::new(between))
             } else {
-                entre
+                between
             }
         }
         E::IsNull(inner) => Expr::IsNull {
@@ -1348,8 +1353,8 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
 
 /// Valor de `VALUES` de INSERT. `DEFAULT` sem aspas é a palavra reservada, não um nome.
 /// `ON CONFLICT` do INSERT. Sem `WHERE` no alvo, sem `ON CONSTRAINT` e sem `WHERE` no `DO UPDATE`.
-fn on_conflict(oc: &ast::OnConflict, tabela: &TableName) -> Result<OnConflict> {
-    let target = match &oc.conflict_target {
+fn on_conflict(on_conflict_clause: &ast::OnConflict, table: &TableName) -> Result<OnConflict> {
+    let target = match &on_conflict_clause.conflict_target {
         None => None,
         Some(ast::ConflictTarget::Columns {
             columns,
@@ -1362,28 +1367,28 @@ fn on_conflict(oc: &ast::OnConflict, tabela: &TableName) -> Result<OnConflict> {
             return unsupported("ON CONFLICT ON CONSTRAINT");
         }
     };
-    let action = match &oc.action {
+    let action = match &on_conflict_clause.action {
         ast::OnConflictAction::DoNothing => ConflictAction::DoNothing,
         ast::OnConflictAction::DoUpdate(du) => {
             if du.selection.is_some() {
                 return unsupported("ON CONFLICT DO UPDATE com WHERE");
             }
-            let mut atribuicoes: Vec<(String, Expr)> = Vec::with_capacity(du.assignments.len());
+            let mut assignments: Vec<(String, Expr)> = Vec::with_capacity(du.assignments.len());
             for a in &du.assignments {
                 let ast::AssignmentTarget::ColumnName(name) = &a.target else {
                     return unsupported("SET com lista de colunas entre parênteses");
                 };
                 let col = single_name(name)?;
-                if atribuicoes.iter().any(|(c, _)| c == &col) {
+                if assignments.iter().any(|(c, _)| c == &col) {
                     return Err(Error::new(
                         sqlstate::SYNTAX_ERROR,
                         format!("multiple assignments to same column \"{col}\""),
                     ));
                 }
-                let value = reescrever_conflito(&a.value, tabela)?;
-                atribuicoes.push((col, insert_value(&value)?));
+                let value = rewrite_conflict(&a.value, table)?;
+                assignments.push((col, insert_value(&value)?));
             }
-            ConflictAction::DoUpdate(atribuicoes)
+            ConflictAction::DoUpdate(assignments)
         }
     };
     Ok(OnConflict { target, action })
@@ -1391,26 +1396,26 @@ fn on_conflict(oc: &ast::OnConflict, tabela: &TableName) -> Result<OnConflict> {
 
 /// Em `DO UPDATE`, `excluded.c` vira a coluna `excluded.c` (a linha proposta), e `tabela.c` vira
 /// `c`, a coluna da linha existente. Outra tabela é recusada.
-fn reescrever_conflito(e: &ast::Expr, tabela: &TableName) -> Result<ast::Expr> {
+fn rewrite_conflict(e: &ast::Expr, table: &TableName) -> Result<ast::Expr> {
     let mut e = e.clone();
-    let mut outra_tabela = false;
+    let mut other_table = false;
     let _ = sqlparser::ast::visit_expressions_mut(&mut e, |x: &mut ast::Expr| {
-        if let ast::Expr::CompoundIdentifier(partes) = x
-            && partes.len() == 2
+        if let ast::Expr::CompoundIdentifier(parts) = x
+            && parts.len() == 2
         {
-            let q = ident_name(&partes[0]);
+            let q = ident_name(&parts[0]);
             if q == "excluded" {
-                let c = ident_name(&partes[1]);
+                let c = ident_name(&parts[1]);
                 *x = ast::Expr::Identifier(ast::Ident::with_quote('"', format!("excluded.{c}")));
-            } else if q == tabela.name {
-                *x = ast::Expr::Identifier(partes[1].clone());
+            } else if q == table.name {
+                *x = ast::Expr::Identifier(parts[1].clone());
             } else {
-                outra_tabela = true;
+                other_table = true;
             }
         }
         std::ops::ControlFlow::<()>::Continue(())
     });
-    if outra_tabela {
+    if other_table {
         return unsupported("referência a outra tabela em ON CONFLICT");
     }
     Ok(e)
@@ -1505,24 +1510,24 @@ fn alter_ops(op: &ast::AlterTableOperation) -> Result<Vec<AlterOp>> {
     match op {
         O::AddColumn {
             if_not_exists,
-            column_def: coluna,
+            column_def: column,
             column_position,
             ..
         } => {
             if column_position.is_some() {
                 return unsupported("ADD COLUMN com posição (FIRST ou AFTER)");
             }
-            let column = column_def(coluna)?;
-            if column.serial_next.is_some() {
+            let def = column_def(column)?;
+            if def.serial_next.is_some() {
                 return unsupported("ADD COLUMN de coluna serial");
             }
-            let uniques = column_uniques(coluna)?;
-            let fks = column_fks(coluna)?;
+            let uniques = column_uniques(column)?;
+            let fks = column_fks(column)?;
             if *if_not_exists && (!uniques.is_empty() || !fks.is_empty()) {
                 return unsupported("ADD COLUMN IF NOT EXISTS com UNIQUE ou REFERENCES");
             }
             let mut out = vec![AlterOp::AddColumn {
-                column,
+                column: def,
                 if_not_exists: *if_not_exists,
             }];
             out.extend(uniques.into_iter().map(AlterOp::AddUnique));
@@ -1552,11 +1557,11 @@ fn alter_ops(op: &ast::AlterTableOperation) -> Result<Vec<AlterOp>> {
             drop_behavior,
             ..
         } => {
-            let [nome] = column_names.as_slice() else {
+            let [name] = column_names.as_slice() else {
                 return unsupported("DROP COLUMN de mais de uma coluna");
             };
             Ok(vec![AlterOp::DropColumn {
-                name: ident_name(nome),
+                name: ident_name(name),
                 if_exists: *if_exists,
                 cascade: matches!(drop_behavior, Some(ast::DropBehavior::Cascade)),
             }])
@@ -1576,8 +1581,10 @@ fn mark_primary_key(col: &mut Column) {
 fn index_columns(cols: &[ast::IndexColumn]) -> Result<Vec<String>> {
     cols.iter()
         .map(|c| {
-            let opcoes = &c.column.options;
-            if matches!(opcoes.sort, Some(ast::OrderBySort::Desc)) || opcoes.nulls_first.is_some() {
+            let options_list = &c.column.options;
+            if matches!(options_list.sort, Some(ast::OrderBySort::Desc))
+                || options_list.nulls_first.is_some()
+            {
                 return unsupported("DESC ou NULLS FIRST/LAST em coluna de chave ou índice");
             }
             match &c.column.expr {
@@ -1623,8 +1630,8 @@ fn column_fks(c: &ast::ColumnDef) -> Result<Vec<ForeignKeySpec>> {
 /// Chave estrangeira do SQL para o plano. Sem `MATCH FULL`, `DEFERRABLE` nem `ON UPDATE` que
 /// não seja `NO ACTION`; `ON DELETE` aceita `NO ACTION`, `RESTRICT`, `CASCADE` e `SET NULL`.
 fn fk_spec(
-    nome: Option<String>,
-    colunas: Vec<String>,
+    name: Option<String>,
+    columns: Vec<String>,
     fk: &ast::ForeignKeyConstraint,
 ) -> Result<ForeignKeySpec> {
     if matches!(
@@ -1638,10 +1645,10 @@ fn fk_spec(
     }
     let on_delete = match fk.on_delete {
         None | Some(ast::ReferentialAction::NoAction | ast::ReferentialAction::Restrict) => {
-            Acao::SemAcao
+            FkAction::NoAction
         }
-        Some(ast::ReferentialAction::Cascade) => Acao::Cascata,
-        Some(ast::ReferentialAction::SetNull) => Acao::NulSetado,
+        Some(ast::ReferentialAction::Cascade) => FkAction::Cascade,
+        Some(ast::ReferentialAction::SetNull) => FkAction::SetNull,
         Some(ast::ReferentialAction::SetDefault) => return unsupported("ON DELETE SET DEFAULT"),
     };
     if !matches!(
@@ -1656,8 +1663,8 @@ fn fk_spec(
         Some(fk.referred_columns.iter().map(ident_name).collect())
     };
     Ok(ForeignKeySpec {
-        name: nome,
-        columns: colunas,
+        name,
+        columns,
         ref_table: table_name(&fk.foreign_table)?,
         ref_columns,
         on_delete,
@@ -1692,7 +1699,7 @@ fn default_value(e: &ast::Expr) -> Result<ColumnDefault> {
         return Ok(ColumnDefault::Agora);
     }
     match expr(e)? {
-        Expr::Literal(v) => Ok(ColumnDefault::Valor(v)),
+        Expr::Literal(v) => Ok(ColumnDefault::Literal(v)),
         _ => unsupported("DEFAULT com expressão não constante"),
     }
 }
@@ -1731,11 +1738,11 @@ fn data_type(t: &ast::DataType) -> Result<DataType> {
         T::Uuid => DataType::Uuid,
         T::JSONB => DataType::Jsonb,
         T::SmallInt(_) | T::Int2(_) => DataType::Int2,
-        T::Timestamp(precisao, fuso) => {
-            if precisao.is_some() {
+        T::Timestamp(precision, tz) => {
+            if precision.is_some() {
                 return unsupported("timestamp(p): precisão informada");
             }
-            match fuso {
+            match tz {
                 ast::TimezoneInfo::None | ast::TimezoneInfo::WithoutTimeZone => DataType::Timestamp,
                 ast::TimezoneInfo::Tz | ast::TimezoneInfo::WithTimeZone => DataType::TimestampTz,
             }
@@ -1767,10 +1774,10 @@ fn set_value(e: &ast::Expr) -> Result<String> {
     }
 }
 
-fn is_named(f: &ast::Function, nome: &str) -> bool {
+fn is_named(f: &ast::Function, name: &str) -> bool {
     matches!(
         f.name.0.as_slice(),
-        [ObjectNamePart::Identifier(id)] if ident_name(id) == nome
+        [ObjectNamePart::Identifier(id)] if ident_name(id) == name
     )
 }
 
@@ -1861,8 +1868,8 @@ fn is_aggregate_name(f: &ast::Function) -> bool {
 /// `count(*)`, `count(expr)`, `max(expr)`, `min(expr)` e `sum(expr)`, sem DISTINCT, FILTER ou OVER.
 fn aggregate_call(f: &ast::Function) -> Result<Expr> {
     use ast::{DuplicateTreatment, FunctionArg, FunctionArgExpr, FunctionArguments};
-    let nome = single_name(&f.name)?;
-    let func = match nome.as_str() {
+    let name = single_name(&f.name)?;
+    let func = match name.as_str() {
         "count" => AggFunc::Count,
         "max" => AggFunc::Max,
         "min" => AggFunc::Min,
@@ -1876,7 +1883,7 @@ fn aggregate_call(f: &ast::Function) -> Result<Expr> {
         _ => {
             return Err(Error::new(
                 sqlstate::SYNTAX_ERROR,
-                format!("{nome}() requires an argument"),
+                format!("{name}() requires an argument"),
             ));
         }
     };
@@ -1892,13 +1899,13 @@ fn aggregate_call(f: &ast::Function) -> Result<Expr> {
         [] => {
             return Err(Error::new(
                 sqlstate::SYNTAX_ERROR,
-                format!("{nome}() requires an argument"),
+                format!("{name}() requires an argument"),
             ));
         }
         _ => {
             return Err(Error::new(
                 sqlstate::SYNTAX_ERROR,
-                format!("{nome}(*) is not valid; only count(*) takes *"),
+                format!("{name}(*) is not valid; only count(*) takes *"),
             ));
         }
     };

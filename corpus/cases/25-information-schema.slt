@@ -1,5 +1,5 @@
 # information_schema.tables e .columns: as consultas que o knex faz em hasTable e hasColumn.
-# limpar: iv_a
+# clean: iv_a
 
 statement ok
 CREATE TABLE iv_a (id int4 PRIMARY KEY, nome text NOT NULL);

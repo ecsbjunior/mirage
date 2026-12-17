@@ -5,19 +5,19 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 /**
- * @param {string} caminho  'protocolo' ou 'memoria'; vai só no nome do describe
+  * @param {string} path  'protocolo' ou 'memoria'; vai só no nome do describe
  * @param {{ criar: (config?: object) => Promise<any>, destruir: (knex: any) => Promise<void> }} fabrica
  */
-export function registrarSuiteKnex(caminho, { criar, destruir }) {
-  describe(`knex (${caminho})`, () => {
+export function registerKnexSuite(path, { createFn: create, destroyFn }) {
+  describe(`knex (${path})`, () => {
     let knex;
 
     before(async () => {
-      knex = await criar();
+      knex = await create();
     });
 
     after(async () => {
-      await destruir(knex);
+      await destroyFn(knex);
     });
 
     test('create table, insert e select com where, order, limit e offset', async () => {
@@ -33,12 +33,12 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         { id: 2, nome: 'Bruno', ativo: false, nota: 7, visitas: 3 },
         { id: 3, nome: 'Carla', ativo: true, nota: 8.25, visitas: 0 },
       ]);
-      const linhas = await knex('usuarios')
+      const rows = await knex('usuarios')
         .where('id', '>', 1)
         .orderBy('id', 'desc')
         .limit(1)
         .offset(1);
-      assert.deepEqual(linhas, [{ id: 2, nome: 'Bruno', ativo: false, nota: 7, visitas: '3' }]);
+      assert.deepEqual(rows, [{ id: 2, nome: 'Bruno', ativo: false, nota: 7, visitas: '3' }]);
     });
 
     test('increments, string(n), whereIn e chave repetida com erro 23505', async () => {
@@ -168,8 +168,8 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
 
     test('schema por instância: searchPath diferente isola as tabelas', async () => {
       await knex.raw('create schema suite_a; create schema suite_b;');
-      const a = await criar({ searchPath: ['suite_a'] });
-      const b = await criar({ searchPath: ['suite_b'] });
+      const a = await create({ searchPath: ['suite_a'] });
+      const b = await create({ searchPath: ['suite_b'] });
     test('dropTable e dropTableIfExists', async () => {
       await knex.schema.createTable('tmp_drop', (t) => t.integer('a'));
       await knex.schema.dropTable('tmp_drop');
@@ -185,8 +185,8 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         t.text('nome').defaultTo('sem nome');
         t.integer('nota');
       });
-      const [linha] = await knex('tmp_alter');
-      assert.deepEqual(linha, { id: 1, nome: 'sem nome', nota: null });
+      const [row] = await knex('tmp_alter');
+      assert.deepEqual(row, { id: 1, nome: 'sem nome', nota: null });
       await knex.schema.dropTable('tmp_alter');
     });
 
@@ -215,16 +215,16 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         t.timestamp('quando', { useTz: true });
         t.timestamp('local', { useTz: false });
       });
-      const instante = new Date('2026-12-15T10:00:00.250Z');
-      await knex('tmp_datas').insert({ id: 1, quando: instante, local: instante });
-      const [linha] = await knex('tmp_datas').where('id', 1);
-      assert.ok(linha.quando instanceof Date, 'timestamptz volta como Date');
-      assert.equal(linha.quando.getTime(), instante.getTime());
-      assert.ok(linha.local instanceof Date, 'timestamp volta como Date');
-      assert.equal(linha.local.getTime(), instante.getTime());
+      const instant = new Date('2026-12-15T10:00:00.250Z');
+      await knex('tmp_datas').insert({ id: 1, quando: instant, local: instant });
+      const [row] = await knex('tmp_datas').where('id', 1);
+      assert.ok(row.quando instanceof Date, 'timestamptz volta como Date');
+      assert.equal(row.quando.getTime(), instant.getTime());
+      assert.ok(row.local instanceof Date, 'timestamp volta como Date');
+      assert.equal(row.local.getTime(), instant.getTime());
       // Comparação com Date como parâmetro.
-      const depois = await knex('tmp_datas').where('quando', '>', new Date('2026-12-15T09:00:00Z'));
-      assert.equal(depois.length, 1);
+      const after = await knex('tmp_datas').where('quando', '>', new Date('2026-12-15T09:00:00Z'));
+      assert.equal(after.length, 1);
       await knex.schema.dropTable('tmp_datas');
     });
 
@@ -233,14 +233,14 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         t.integer('id');
         t.timestamps(true, true);
       });
-      const antes = Date.now() - 1000;
+      const before = Date.now() - 1000;
       await knex('tmp_ts').insert({ id: 1 });
-      const [linha] = await knex('tmp_ts');
-      assert.ok(linha.created_at instanceof Date && linha.updated_at instanceof Date);
-      assert.ok(linha.created_at.getTime() >= antes, 'created_at é agora');
+      const [row] = await knex('tmp_ts');
+      assert.ok(row.created_at instanceof Date && row.updated_at instanceof Date);
+      assert.ok(row.created_at.getTime() >= before, 'created_at é agora');
       await knex('tmp_ts').where('id', 1).update({ updated_at: knex.fn.now() });
-      const [depois] = await knex('tmp_ts');
-      assert.ok(depois.updated_at.getTime() >= linha.updated_at.getTime());
+      const [after] = await knex('tmp_ts');
+      assert.ok(after.updated_at.getTime() >= row.updated_at.getTime());
       await knex.schema.dropTable('tmp_ts');
     });
 
@@ -261,8 +261,8 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       });
       const up = 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11';
       await knex('tmp_uuid').insert({ id: up, nome: 'um', codigo: null });
-      const [linha] = await knex('tmp_uuid').where('id', up);
-      assert.equal(linha.id, up.toLowerCase());
+      const [row] = await knex('tmp_uuid').where('id', up);
+      assert.equal(row.id, up.toLowerCase());
       assert.equal((await knex('tmp_uuid').where('id', up.toLowerCase())).length, 1);
       await assert.rejects(
         knex('tmp_uuid').insert({ id: up, nome: 'dup', codigo: null }),
@@ -281,8 +281,8 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         t.jsonb('doc').nullable();
       });
       await knex('tmp_json').insert({ id: 1, doc: { b: 1, a: [1, 2], nome: 'é' } });
-      const [linha] = await knex('tmp_json').where('id', 1);
-      assert.deepEqual(linha.doc, { a: [1, 2], b: 1, nome: 'é' });
+      const [row] = await knex('tmp_json').where('id', 1);
+      assert.deepEqual(row.doc, { a: [1, 2], b: 1, nome: 'é' });
       await knex.schema.dropTable('tmp_json');
     });
 
@@ -302,9 +302,9 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         .insert({ empresa: 1, produto: 1, quantidade: 1 })
         .onConflict(['empresa', 'produto'])
         .ignore();
-      const linhas = await knex('tmp_upsert');
-      assert.equal(linhas.length, 1);
-      assert.equal(String(linhas[0].quantidade), '8');
+      const rows = await knex('tmp_upsert');
+      assert.equal(rows.length, 1);
+      assert.equal(String(rows[0].quantidade), '8');
       await knex.schema.dropTable('tmp_upsert');
     });
 
@@ -332,8 +332,8 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         assert.equal((await a('itens')).length, 1);
         await assert.rejects(b('itens'), (err) => err.code === '42P01');
       } finally {
-        await destruir(a);
-        await destruir(b);
+        await destroyFn(a);
+        await destroyFn(b);
       }
     });
 
@@ -376,12 +376,12 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       );
 
       // Parâmetro dentro do ON (andOnVal gera $n na condição de junção).
-      const comParamNoOn = await knex('jk_a as a')
+      const withParamOn = await knex('jk_a as a')
         .join('jk_b as b', function () {
           this.on('b.a_id', '=', 'a.id').andOnVal('b.valor', '>', 6);
         })
         .select('a.nome', 'b.valor');
-      assert.deepEqual(comParamNoOn, [{ nome: 'x', valor: 7 }]);
+      assert.deepEqual(withParamOn, [{ nome: 'x', valor: 7 }]);
     });
 
     test('whereBetween com datas e números pelo knex', async () => {
@@ -395,12 +395,12 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         { id: 2, quando: new Date('2026-06-01T00:00:00Z'), valor: 8 },
         { id: 3, quando: new Date('2027-01-01T00:00:00Z'), valor: 12 },
       ]);
-      const porData = await knex('bw')
+      const byDate = await knex('bw')
         .whereBetween('quando', [new Date('2026-01-01T00:00:00Z'), new Date('2026-12-31T23:59:59Z')])
         .orderBy('id');
-      assert.deepEqual(porData.map((r) => r.id), [1, 2]);
-      const fora = await knex('bw').whereNotBetween('valor', [4, 10]).orderBy('id');
-      assert.deepEqual(fora.map((r) => r.id), [1, 3]);
+      assert.deepEqual(byDate.map((r) => r.id), [1, 2]);
+      const outside = await knex('bw').whereNotBetween('valor', [4, 10]).orderBy('id');
+      assert.deepEqual(outside.map((r) => r.id), [1, 3]);
     });
 
     test('índice único parcial (WHERE) pelo knex: a unicidade vale só dentro do predicado', async () => {
@@ -432,25 +432,25 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         { id: 4, cat: 'b', valor: 7 },
         { id: 5, cat: 'c', valor: 1 },
       ]);
-      const grupos = await knex('kg')
+      const groups = await knex('kg')
         .select('cat')
         .sum({ total: 'valor' })
         .groupBy('cat')
         .having(knex.raw('count(*) > 1'))
         .orderBy('cat');
       assert.deepEqual(
-        grupos.map((r) => [r.cat, Number(r.total)]),
+        groups.map((r) => [r.cat, Number(r.total)]),
         [['a', 30], ['b', 12]],
       );
       const cats = await knex('kg').distinct('cat').orderBy('cat');
       assert.deepEqual(cats.map((r) => r.cat), ['a', 'b', 'c']);
-      const comParametro = await knex('kg')
+      const withParam = await knex('kg')
         .select('cat')
         .sum({ total: 'valor' })
         .groupBy('cat')
         .havingRaw('sum(valor) >= ?', [20])
         .orderBy('cat');
-      assert.deepEqual(comParametro.map((r) => [r.cat, Number(r.total)]), [['a', 30]]);
+      assert.deepEqual(withParam.map((r) => [r.cat, Number(r.total)]), [['a', 30]]);
     });
 
     test('date_part em group by pelo knex', async () => {
@@ -463,11 +463,11 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         { id: 2, at: new Date('2026-12-15T13:10:00Z') },
         { id: 3, at: new Date('2026-12-16T09:00:00Z') },
       ]);
-      const porHora = await knex.raw(
+      const byTime = await knex.raw(
         "select date_part('hour', at) as h, count(*) as n from kd group by date_part('hour', at) order by date_part('hour', at)",
       );
       assert.deepEqual(
-        porHora.rows.map((r) => [Number(r.h), Number(r.n)]),
+        byTime.rows.map((r) => [Number(r.h), Number(r.n)]),
         [[9, 1], [13, 2]],
       );
     });
@@ -487,23 +487,23 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         { id: 11, ref: 2, tipo: 8 },
         { id: 12, ref: 3, tipo: 7 },
       ]);
-      const linhas = await knex('kin_a')
+      const rows = await knex('kin_a')
         .whereIn('id', knex('kin_b').select('ref').where('tipo', 7))
         .orderBy('id');
-      assert.deepEqual(linhas.map((r) => r.id), [1, 3]);
-      const fora = await knex('kin_a')
+      assert.deepEqual(rows.map((r) => r.id), [1, 3]);
+      const outside = await knex('kin_a')
         .whereNotIn('id', knex('kin_b').select('ref').where('tipo', 7))
         .orderBy('id');
-      assert.deepEqual(fora.map((r) => r.id), [2]);
+      assert.deepEqual(outside.map((r) => r.id), [2]);
     });
 
     test('whereIn com lista grande não estoura a pilha', async () => {
       await knex.schema.createTable('kbig', (t) => {
         t.integer('id').primary();
       });
-      const linhas = Array.from({ length: 3000 }, (_, i) => ({ id: i + 1 }));
-      await knex.batchInsert('kbig', linhas, 500);
-      const ids = linhas.slice(0, 2500).map((r) => r.id);
+      const rows = Array.from({ length: 3000 }, (_, i) => ({ id: i + 1 }));
+      await knex.batchInsert('kbig', rows, 500);
+      const ids = rows.slice(0, 2500).map((r) => r.id);
       const [{ n }] = await knex('kbig').whereIn('id', ids).count('* as n');
       assert.equal(Number(n), 2500);
     });
@@ -519,26 +519,26 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         { id: 3, valor: 9 },
       ]);
       // Parâmetro dentro da derivada e outro sobre a coluna da derivada.
-      const do_from = await knex
+      const of_from = await knex
         .select('s.id')
         .from(knex('kder').select('id', 'valor').where('valor', '>', 5).as('s'))
         .where('s.valor', '<', 9)
         .orderBy('s.id');
-      assert.deepEqual(do_from.map((r) => r.id), [2]);
+      assert.deepEqual(of_from.map((r) => r.id), [2]);
 
-      const em_join = await knex('kder as a')
+      const in_join = await knex('kder as a')
         .join(knex('kder').select('id').where('id', '>', 1).as('b'), 'a.id', 'b.id')
         .select('a.id')
         .orderBy('a.id');
-      assert.deepEqual(em_join.map((r) => r.id), [2, 3]);
+      assert.deepEqual(in_join.map((r) => r.id), [2, 3]);
 
       // Parâmetro sobre a coluna de uma derivada que está em JOIN: o tipo vem da derivada.
-      const join_com_parametro = await knex('kder as a')
+      const join_with_param = await knex('kder as a')
         .join(knex('kder').select('id', 'valor').as('s'), 'a.id', 's.id')
         .where('s.valor', '<', 8)
         .select('a.id')
         .orderBy('a.id');
-      assert.deepEqual(join_com_parametro.map((r) => r.id), [1, 2]);
+      assert.deepEqual(join_with_param.map((r) => r.id), [1, 2]);
 
 
       const uniao = await knex
@@ -565,25 +565,25 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         { id: 1, company_id: empresa, moved_at: '2026-01-01T00:00:00Z', current_quantity: 10 },
         { id: 2, company_id: empresa, moved_at: '2026-06-01T00:00:00Z', current_quantity: 20 },
       ]);
-      const linhas = [
+      const rows = [
         knex.select({
           company: knex.raw('?::uuid', [empresa]),
           moved: knex.raw('?::timestamptz', ['2026-03-01T00:00:00Z']),
           quantity: knex.raw('?::bigint', [5]),
         }),
       ];
-      const afetadas = await knex('kuf')
-        .updateFrom(knex.unionAll(linhas).as('increment'))
+      const affected = await knex('kuf')
+        .updateFrom(knex.unionAll(rows).as('increment'))
         .where('company_id', knex.ref('increment.company'))
         .where('moved_at', '>', knex.ref('increment.moved'))
         .update({
           current_quantity: knex.raw('?? + ??', ['current_quantity', 'increment.quantity']),
           updated_at: new Date(),
         });
-      assert.equal(afetadas, 1);
-      const linhasDepois = await knex('kuf').select('id', 'current_quantity').orderBy('id');
+      assert.equal(affected, 1);
+      const rowsAfter = await knex('kuf').select('id', 'current_quantity').orderBy('id');
       assert.deepEqual(
-        linhasDepois.map((l) => [l.id, String(l.current_quantity)]),
+        rowsAfter.map((l) => [l.id, String(l.current_quantity)]),
         [[1, '10'], [2, '25']],
       );
     });
@@ -596,19 +596,19 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       await knex('kcon').insert([{ id: 1, qtd: 10 }]);
       // Com o PostgreSQL, a segunda transação esperaria no FOR UPDATE e o total seria 20, sem erro.
       // No mirage, quem comita depois de outra alteração falha no COMMIT com 40001.
-      const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
-      const primeira = knex.transaction(async (trx) => {
+      const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+      const first = knex.transaction(async (trx) => {
         const r = await trx('kcon').where('id', 1).forUpdate().first();
-        await pausa(200);
+        await pause(200);
         await trx('kcon').where('id', 1).update({ qtd: r.qtd + 5 });
       });
       const segunda = knex.transaction(async (trx) => {
-        await pausa(50);
+        await pause(50);
         const r = await trx('kcon').where('id', 1).forUpdate().first();
-        await pausa(50);
+        await pause(50);
         await trx('kcon').where('id', 1).update({ qtd: r.qtd + 5 });
       });
-      const [a, b] = await Promise.allSettled([primeira, segunda]);
+      const [a, b] = await Promise.allSettled([first, segunda]);
       assert.equal(b.status, 'fulfilled');
       assert.equal(a.status, 'rejected');
       assert.equal(a.reason.code, '40001');
@@ -626,8 +626,8 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       await knex.schema.alterTable('kdrop', (t) => {
         t.dropColumn('name');
       });
-      const linhas = await knex('kdrop').select('*');
-      assert.deepEqual(linhas, [{ id: 1, qtd: 7 }]);
+      const rows = await knex('kdrop').select('*');
+      assert.deepEqual(rows, [{ id: 1, qtd: 7 }]);
       await knex('kdrop').insert({ id: 2, qtd: 8 });
       assert.equal(Number((await knex('kdrop').count('* as n'))[0].n), 2);
     });
@@ -639,8 +639,8 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       });
       await knex('kfu').insert([{ id: 1, qtd: 10 }]);
       await knex.transaction(async (trx) => {
-        const atual = await trx('kfu').where('id', 1).forUpdate().first();
-        await trx('kfu').where('id', 1).update({ qtd: atual.qtd + 5 });
+        const current = await trx('kfu').where('id', 1).forUpdate().first();
+        await trx('kfu').where('id', 1).update({ qtd: current.qtd + 5 });
       });
       const [{ qtd }] = await knex('kfu').select('qtd').where('id', 1);
       assert.equal(qtd, 15);

@@ -18,7 +18,7 @@ pub struct Session {
     /// Transação aberta: cópia privada do banco, tirada no `BEGIN`.
     tx: Option<Transaction>,
     /// Instante do comando em execução (`now()` e `DEFAULT now()`), em microssegundos.
-    instante: i64,
+    instant: i64,
 }
 
 /// Transação aberta de uma sessão. Os comandos rodam sobre `db`, a cópia do `BEGIN`.
@@ -57,17 +57,17 @@ impl Session {
                 .map(|(k, v)| (*k, (*v).to_owned()))
                 .collect(),
             tx: None,
-            instante: 0,
+            instant: 0,
         }
     }
 
     /// Instante do comando em execução: `now()` devolve sempre este valor dentro dele.
-    pub fn instante(&self) -> i64 {
-        self.instante
+    pub fn instant(&self) -> i64 {
+        self.instant
     }
 
-    pub(crate) fn set_instante(&mut self, instante: i64) {
-        self.instante = instante;
+    pub(crate) fn set_instant(&mut self, instant: i64) {
+        self.instant = instant;
     }
 
     /// Há transação aberta nesta sessão.
@@ -117,10 +117,10 @@ impl Session {
     }
 
     /// Fuso da sessão (`TimeZone`). Sempre um nome válido, porque `set_guc` confere.
-    pub fn fuso(&self) -> chrono_tz::Tz {
+    pub fn tz(&self) -> chrono_tz::Tz {
         self.gucs
             .get("TimeZone")
-            .and_then(|v| crate::datetime::fuso_por_nome(v))
+            .and_then(|v| crate::datetime::tz_by_name(v))
             .unwrap_or(chrono_tz::UTC)
     }
 
@@ -151,7 +151,7 @@ impl Session {
         }
         // TimeZone: o nome tem de existir, e é guardado na forma canônica do banco de fusos.
         let value = if key == "TimeZone" {
-            crate::datetime::fuso_por_nome(value)
+            crate::datetime::tz_by_name(value)
                 .ok_or_else(|| {
                     Error::new(
                         sqlstate::INVALID_PARAMETER_VALUE,

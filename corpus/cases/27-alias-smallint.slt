@@ -1,5 +1,5 @@
 # FROM com alias (x.coluna) e smallint: faixa, comparação, soma e catálogo.
-# limpar: al_a
+# clean: al_a
 
 statement ok
 CREATE TABLE al_a (id int4 PRIMARY KEY, nome text, nota smallint);

@@ -77,7 +77,7 @@ fn case_files() -> Vec<PathBuf> {
 }
 
 #[test]
-fn corpus_compartilhado() {
+fn corpus_shared() {
     let files = case_files();
     assert!(!files.is_empty(), "nenhum caso encontrado");
     let failures: Vec<String> = files.iter().flat_map(|f| run_case(f)).collect();

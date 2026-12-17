@@ -2,7 +2,7 @@
 # date_trunc sobre timestamptz, que calculam no horário local. Nome inválido dá 22023.
 # Conferido contra o PostgreSQL 17. Os valores de timestamptz são lidos por date_part, porque o
 # texto de timestamptz ainda sai em UTC (limite documentado).
-# transacao-propria
+# own-transaction
 
 statement ok
 SET TimeZone = 'America/Sao_Paulo';

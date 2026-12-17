@@ -1,5 +1,5 @@
 # Operadores + e - com promoção de tipos, NULL, estouro e uso em UPDATE.
-# limpar: ar_t, ar_s
+# clean: ar_t, ar_s
 
 query I
 SELECT 2 + 3

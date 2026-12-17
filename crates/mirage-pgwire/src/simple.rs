@@ -11,7 +11,7 @@ use pgwire::messages::PgWireBackendMessage;
 use std::fmt::Debug;
 
 use crate::Connection;
-use crate::valores::{error_response, to_response};
+use crate::values::{error_response, to_response};
 
 #[async_trait]
 impl SimpleQueryHandler for Connection {

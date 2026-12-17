@@ -22,9 +22,9 @@ declare module './binding' {
     query(sql: string, params?: unknown[] | null): QueryResult;
     /** knex ligado a este banco em memória. Chame `knex.destroy()` ao final. */
     createKnex(
-      config?: Omit<Knex.Config, 'client' | 'connection' | 'conversores'> & {
-        /** Conversores por OID, como `pg.types.setTypeParser`. Só desta instância. */
-        conversores?: Record<number, (valor: string) => unknown>;
+      config?: Omit<Knex.Config, 'client' | 'connection' | 'typeParsers'> & {
+        /** TypeParsers por OID, como `pg.types.setTypeParser`. Só desta instância. */
+        typeParsers?: Record<number, (valor: string) => unknown>;
       },
     ): Knex;
   }

@@ -2,12 +2,12 @@
 
 use mirage_core::{Column, DataType, Database, Session, Statement, TableName, execute};
 
-fn criar(db: &mut Database, s: &mut Session, nome: &str) {
+fn create(db: &mut Database, s: &mut Session, name: &str) {
     execute(
         db,
         s,
         Statement::CreateTable {
-            name: TableName::unqualified(nome),
+            name: TableName::unqualified(name),
             columns: vec![Column::new("id", DataType::Int4, true)],
             uniques: Vec::new(),
             fks: Vec::new(),
@@ -20,14 +20,14 @@ fn criar(db: &mut Database, s: &mut Session, nome: &str) {
 fn drop_tables(
     db: &mut Database,
     s: &mut Session,
-    nomes: &[&str],
+    names: &[&str],
     if_exists: bool,
 ) -> Result<String, &'static str> {
     execute(
         db,
         s,
         Statement::DropTable {
-            names: nomes.iter().map(|n| TableName::unqualified(*n)).collect(),
+            names: names.iter().map(|n| TableName::unqualified(*n)).collect(),
             if_exists,
             cascade: false,
         },
@@ -37,10 +37,10 @@ fn drop_tables(
 }
 
 #[test]
-fn drop_remove_a_tabela_e_devolve_a_tag_drop_table() {
+fn drop_removes_table_and_returns_drop_table_tag() {
     let mut db = Database::new();
     let mut s = Session::new();
-    criar(&mut db, &mut s, "a");
+    create(&mut db, &mut s, "a");
     assert_eq!(
         drop_tables(&mut db, &mut s, &["a"], false),
         Ok("DROP TABLE".into())
@@ -52,11 +52,11 @@ fn drop_remove_a_tabela_e_devolve_a_tag_drop_table() {
 }
 
 #[test]
-fn nome_inexistente_sem_if_exists_nao_remove_nenhuma_da_lista() {
+fn missing_name_without_if_exists_removes_none_of_list() {
     let mut db = Database::new();
     let mut s = Session::new();
-    criar(&mut db, &mut s, "a");
-    criar(&mut db, &mut s, "b");
+    create(&mut db, &mut s, "a");
+    create(&mut db, &mut s, "b");
     assert_eq!(
         drop_tables(&mut db, &mut s, &["a", "nao_existe", "b"], false),
         Err("42P01")
@@ -72,10 +72,10 @@ fn nome_inexistente_sem_if_exists_nao_remove_nenhuma_da_lista() {
 }
 
 #[test]
-fn if_exists_ignora_o_inexistente_e_remove_o_resto() {
+fn if_exists_ignores_missing_and_removes_rest() {
     let mut db = Database::new();
     let mut s = Session::new();
-    criar(&mut db, &mut s, "a");
+    create(&mut db, &mut s, "a");
     assert_eq!(
         drop_tables(&mut db, &mut s, &["nao_existe", "a"], true),
         Ok("DROP TABLE".into())
@@ -87,12 +87,12 @@ fn if_exists_ignora_o_inexistente_e_remove_o_resto() {
 }
 
 #[test]
-fn drop_libera_o_nome_para_nova_tabela() {
+fn drop_frees_name_for_new_table() {
     let mut db = Database::new();
     let mut s = Session::new();
-    criar(&mut db, &mut s, "a");
+    create(&mut db, &mut s, "a");
     drop_tables(&mut db, &mut s, &["a"], false).unwrap();
-    criar(&mut db, &mut s, "a");
+    create(&mut db, &mut s, "a");
     assert!(
         db.table(&TableName::unqualified("a"), &["public".into()])
             .is_ok()
@@ -100,10 +100,10 @@ fn drop_libera_o_nome_para_nova_tabela() {
 }
 
 #[test]
-fn drop_de_tabela_em_transacao_so_vale_no_commit() {
+fn drop_table_in_transaction_only_takes_effect_on_commit() {
     let mut db = Database::new();
     let mut s1 = Session::new();
-    criar(&mut db, &mut s1, "a");
+    create(&mut db, &mut s1, "a");
     execute(&mut db, &mut s1, Statement::Begin).unwrap();
     drop_tables(&mut db, &mut s1, &["a"], false).unwrap();
     // Outra sessão ainda vê a tabela até o COMMIT.

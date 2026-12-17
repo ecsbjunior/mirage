@@ -1,5 +1,5 @@
 # uuid: entrada em várias formas, saída minúscula com hífens, comparação, UNIQUE e erro.
-# limpar: u_a
+# clean: u_a
 
 statement ok
 CREATE TABLE u_a (id uuid PRIMARY KEY, nome text, codigo uuid UNIQUE);

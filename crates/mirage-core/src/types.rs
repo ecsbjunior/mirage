@@ -153,7 +153,7 @@ impl Value {
                 .parse::<i128>()
                 .map(Value::Numeric)
                 .map_err(|_| invalid_text(&s, DataType::Numeric)),
-            (Value::Text(s), DataType::Jsonb) => crate::jsonb::canonico(&s).map(Value::Text),
+            (Value::Text(s), DataType::Jsonb) => crate::jsonb::canonical(&s).map(Value::Text),
             (Value::Text(s), DataType::Uuid) => match parse_uuid(&s) {
                 Some(bytes) => Ok(Value::Uuid(bytes)),
                 None => Err(Error::new(
@@ -170,24 +170,23 @@ impl Value {
                 Ok(Value::TimestampTz(us))
             }
             (Value::Text(s), DataType::Timestamp | DataType::TimestampTz) => {
-                let com_fuso = ty == DataType::TimestampTz;
-                let (local, deslocamento) =
-                    crate::datetime::ler(&s).map_err(|erro| match erro {
-                        crate::datetime::ErroData::Formato => Error::new(
-                            sqlstate::INVALID_DATETIME_FORMAT,
-                            format!("invalid input syntax for type {}: \"{}\"", ty.name(), s),
-                        ),
-                        crate::datetime::ErroData::Intervalo => Error::new(
-                            sqlstate::DATETIME_FIELD_OVERFLOW,
-                            format!("date/time field value out of range: \"{s}\""),
-                        ),
-                    })?;
+                let with_tz = ty == DataType::TimestampTz;
+                let (local, offset) = crate::datetime::read(&s).map_err(|error| match error {
+                    crate::datetime::DateError::InvalidFormat => Error::new(
+                        sqlstate::INVALID_DATETIME_FORMAT,
+                        format!("invalid input syntax for type {}: \"{}\"", ty.name(), s),
+                    ),
+                    crate::datetime::DateError::OutOfRange => Error::new(
+                        sqlstate::DATETIME_FIELD_OVERFLOW,
+                        format!("date/time field value out of range: \"{s}\""),
+                    ),
+                })?;
                 // Em `timestamp` o deslocamento é ignorado, como no Postgres.
-                let utc = match (com_fuso, deslocamento) {
+                let utc = match (with_tz, offset) {
                     (true, Some(off)) => local - off * 1_000_000,
                     _ => local,
                 };
-                Ok(if com_fuso {
+                Ok(if with_tz {
                     Value::TimestampTz(utc)
                 } else {
                     Value::Timestamp(utc)
@@ -231,8 +230,8 @@ impl Value {
             Value::Text(s) => Some(s.clone()),
             Value::Bool(true) => Some("t".to_owned()),
             Value::Bool(false) => Some("f".to_owned()),
-            Value::Timestamp(us) => Some(crate::datetime::formatar(*us, false)),
-            Value::TimestampTz(us) => Some(crate::datetime::formatar(*us, true)),
+            Value::Timestamp(us) => Some(crate::datetime::format_value(*us, false)),
+            Value::TimestampTz(us) => Some(crate::datetime::format_value(*us, true)),
             Value::Uuid(b) => Some(format_uuid(b)),
             Value::Numeric(n) => Some(n.to_string()),
         }
@@ -280,8 +279,8 @@ fn io_text(v: &Value) -> String {
         Value::Float8(n) => n.to_string(),
         Value::Text(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
-        Value::Timestamp(us) => crate::datetime::formatar(*us, false),
-        Value::TimestampTz(us) => crate::datetime::formatar(*us, true),
+        Value::Timestamp(us) => crate::datetime::format_value(*us, false),
+        Value::TimestampTz(us) => crate::datetime::format_value(*us, true),
         Value::Uuid(b) => format_uuid(b),
         Value::Numeric(n) => n.to_string(),
     }
@@ -289,13 +288,13 @@ fn io_text(v: &Value) -> String {
 
 /// Lê um `uuid` como o Postgres: 32 dígitos hexadecimais, com hífens só depois de cada grupo
 /// de 4 dígitos, e opcionalmente entre chaves. Maiúsculas e minúsculas valem igual.
-pub fn parse_uuid(texto: &str) -> Option<[u8; 16]> {
-    let t = texto;
+pub fn parse_uuid(text: &str) -> Option<[u8; 16]> {
+    let t = text;
     let t = match t.strip_prefix('{') {
-        Some(resto) => resto.strip_suffix('}')?,
+        Some(rest) => rest.strip_suffix('}')?,
         None => t,
     };
-    let mut digitos = [0u8; 32];
+    let mut digits = [0u8; 32];
     let mut n = 0usize;
     for c in t.chars() {
         if c == '-' {
@@ -308,7 +307,7 @@ pub fn parse_uuid(texto: &str) -> Option<[u8; 16]> {
         if n >= 32 {
             return None;
         }
-        digitos[n] = v;
+        digits[n] = v;
         n += 1;
     }
     if n != 32 {
@@ -316,7 +315,7 @@ pub fn parse_uuid(texto: &str) -> Option<[u8; 16]> {
     }
     let mut out = [0u8; 16];
     for (i, byte) in out.iter_mut().enumerate() {
-        *byte = (digitos[2 * i] << 4) | digitos[2 * i + 1];
+        *byte = (digits[2 * i] << 4) | digits[2 * i + 1];
     }
     Some(out)
 }
@@ -416,7 +415,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn coerce_texto_para_inteiro() {
+    fn coerce_text_to_integer() {
         assert_eq!(
             Value::Text(" 42 ".into())
                 .coerce_to(DataType::Int4)
@@ -426,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn coerce_texto_invalido_gera_22p02() {
+    fn coerce_invalid_text_raises_22p02() {
         let err = Value::Text("abc".into())
             .coerce_to(DataType::Int4)
             .unwrap_err();
@@ -434,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn overflow_int4_gera_22003() {
+    fn overflow_int4_raises_22003() {
         let err = Value::Int8(i64::from(i32::MAX) + 1)
             .coerce_to(DataType::Int4)
             .unwrap_err();
@@ -442,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn bool_para_texto_usa_io_do_postgres() {
+    fn bool_to_text_uses_postgres_io() {
         assert_eq!(
             Value::Bool(true).coerce_to(DataType::Text).unwrap(),
             Value::Text("true".into())
@@ -450,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn inteiro_para_texto_e_atribuicao_implicita() {
+    fn integer_to_text_is_implicit_assignment() {
         assert_eq!(
             Value::Int4(7).coerce_to(DataType::Text).unwrap(),
             Value::Text("7".into())
@@ -458,18 +457,18 @@ mod tests {
     }
 
     #[test]
-    fn null_aceita_qualquer_tipo() {
+    fn null_accepts_any_type() {
         assert_eq!(Value::Null.coerce_to(DataType::Bool).unwrap(), Value::Null);
     }
 
     #[test]
-    fn null_comparado_resulta_em_desconhecido() {
+    fn null_comparison_yields_unknown() {
         assert_eq!(Value::Null.sql_cmp(&Value::Null).unwrap(), None);
         assert_eq!(Value::Int4(1).sql_cmp(&Value::Null).unwrap(), None);
     }
 
     #[test]
-    fn inteiros_de_tamanhos_diferentes_comparam_numericamente() {
+    fn integers_of_different_sizes_compare_numerically() {
         assert_eq!(
             Value::Int4(2).sql_cmp(&Value::Int8(2)).unwrap(),
             Some(Ordering::Equal)
@@ -477,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn comparacao_de_tipos_incompativeis_gera_42883() {
+    fn incompatible_type_comparison_raises_42883() {
         let err = Value::Int4(1)
             .sql_cmp(&Value::Text("1".into()))
             .unwrap_err();
@@ -485,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn texto_de_booleano_segue_postgres() {
+    fn bool_text_follows_postgres() {
         assert_eq!(Value::Bool(true).to_text().as_deref(), Some("t"));
         assert_eq!(Value::Bool(false).to_text().as_deref(), Some("f"));
         assert_eq!(Value::Null.to_text(), None);

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { Mirage } from '../index.js';
 
-async function conectar(porta) {
+async function connect(porta) {
   const client = new pg.Client({ host: '127.0.0.1', port: porta, user: 'teste', database: 'mirage' });
   await client.connect();
   return client;
@@ -14,8 +14,8 @@ test('m.query cria a tabela, o pg lê e escreve, e o binding vê a escrita', asy
   const m = new Mirage();
   m.query('CREATE TABLE pedidos (id int4, valor float8); INSERT INTO pedidos VALUES (1, 9.5), (2, 3);');
 
-  const servidor = await m.listen({ port: 0 });
-  const client = await conectar(servidor.port);
+  const server = await m.listen({ port: 0 });
+  const client = await connect(server.port);
   try {
     const { rows } = await client.query('SELECT id, valor FROM pedidos ORDER BY id');
     assert.deepEqual(rows, [
@@ -28,12 +28,12 @@ test('m.query cria a tabela, o pg lê e escreve, e o binding vê a escrita', asy
     await client.end();
   }
 
-  const depois = m.query('SELECT id FROM pedidos ORDER BY id');
+  const after = m.query('SELECT id FROM pedidos ORDER BY id');
   assert.deepEqual(
-    depois.rows.map((r) => r.id),
+    after.rows.map((r) => r.id),
     [1, 2, 3],
   );
-  servidor.close();
+  server.close();
 });
 
 test('query com parâmetros: número, texto, booleano e null', () => {
@@ -54,8 +54,8 @@ test('query com parâmetros exige um único comando', () => {
 
 test('close() encerra o servidor e pode ser chamado de novo', async () => {
   const m = new Mirage();
-  const servidor = await m.listen();
-  assert.ok(servidor.port > 0);
-  servidor.close();
-  servidor.close();
+  const server = await m.listen();
+  assert.ok(server.port > 0);
+  server.close();
+  server.close();
 });
