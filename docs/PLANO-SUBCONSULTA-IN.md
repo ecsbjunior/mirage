@@ -10,8 +10,13 @@ receitas e preços.
 - Número de colunas da subconsulta tem de ser 1 (senão `42601`).
 - Tipo incompatível (coluna int com texto) dá `42883`, como no Postgres.
 
-Fora: `EXISTS`, subconsulta correlacionada (que usa coluna de fora), subconsulta escalar em
-projeção, `ANY`/`ALL`. Continuam com `0A000` ou `expressão não suportada`.
+Fora: `EXISTS`, subconsulta correlacionada, subconsulta escalar em projeção, `ANY`/`ALL`.
+
+Subconsulta correlacionada: o Postgres aceita (`... WHERE isb2.ref = isb1.id` usa a tabela de
+fora). O mirage **não** executa; recusa com `42P01` e a mensagem "missing FROM-clause entry for
+table ... (subconsulta correlacionada não suportada)". Antes deste ajuste ele devolvia vazio em
+silêncio, porque a reescrita de qualificadores entrava na subconsulta (corrigido em `c58f655`).
+Caso fixado no corpus com `# skip: postgres`, porque a divergência é conhecida.
 
 ## Implementação
 
@@ -35,5 +40,8 @@ projeção, `ANY`/`ALL`. Continuam com `0A000` ou `expressão não suportada`.
 ## Verificação
 
 - Corpus `38-in-subconsulta.slt`: NULL na subconsulta, `NOT IN` com e sem NULL, lista vazia,
-  JOIN dentro, aninhamento, `42601` (duas colunas), `42883` (tipo), UPDATE e DELETE com subconsulta.
+  JOIN dentro, aninhamento, `42601` (duas colunas), `42883` (tipo), UPDATE e DELETE com subconsulta,
+  e `NOT IN` com NULL na coluna.
+- Lista grande: `InList` avaliado em laço. Antes era uma árvore de `OR`, e 1.500 linhas de
+  subconsulta derrubavam o processo (pilha). Testado com 50 mil linhas e 20 mil valores literais.
 - Knex: `whereIn` com subconsulta que tem parâmetro, e `whereNotIn`, nos dois modos.
