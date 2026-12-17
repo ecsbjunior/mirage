@@ -1,5 +1,5 @@
 # GROUP BY, HAVING, DISTINCT e DISTINCT ON. Conferido contra o PostgreSQL 17.
-# limpar: gv
+# limpar: gv, lj
 
 statement ok
 CREATE TABLE gv (id int4 PRIMARY KEY, cat text, loja int4, valor int4);
@@ -122,3 +122,28 @@ SELECT DISTINCT ON (loja, cat) loja, cat FROM gv WHERE loja IS NOT NULL ORDER BY
 
 statement error 42P10
 SELECT DISTINCT ON (cat) cat FROM gv ORDER BY loja
+
+query IT
+SELECT id, cat FROM gv GROUP BY id ORDER BY id LIMIT 3
+----
+1	a
+2	a
+3	b
+
+query ITI
+SELECT id, cat, sum(valor) FROM gv WHERE id > 4 GROUP BY id HAVING sum(valor) > 1 ORDER BY id
+----
+6	NULL	2
+7	c	4
+
+statement ok
+CREATE TABLE lj (id int4 PRIMARY KEY, nome text);
+
+statement ok
+INSERT INTO lj VALUES (1, 'centro'), (2, 'norte');
+
+query TI
+SELECT l.nome, sum(g.valor) FROM gv g JOIN lj l ON l.id = g.loja GROUP BY l.nome ORDER BY l.nome
+----
+centro	35
+norte	10

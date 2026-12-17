@@ -62,4 +62,24 @@ Fora (ficam para depois):
 - `ROLLUP`, `CUBE`, `GROUPING SETS`, `GROUP BY ALL`.
 - `DATE_PART` e `DATE_TRUNC` ainda não existem: `Expr` não tem chamada de função com argumentos.
   Isso é o item 2 do mapeamento.
-- Atenção: `ORDER BY` por alias numa consulta de tabela única continua dando `42703`.
+- `ORDER BY` por alias numa consulta de tabela única continua dando `42703` (não apareceu na suíte do Nimbus, então não foi estendido).
+- Dependência funcional pela chave primária dentro de JOIN: a vista do JOIN não guarda chave, então `GROUP BY l.id` com `l.nome` dá `42803`, onde o Postgres aceita.
+
+## Regras que valem (além do plano original)
+
+- **Chave primária agrupada** (tabela única): se o `GROUP BY` contém a coluna da chave primária, as outras colunas da tabela valem, com o valor da primeira linha do grupo. Conferido no PG17 (`SELECT id, cat FROM gv GROUP BY id`).
+- **DISTINCT ON** com ORDER BY mais curto: as expressões que faltam entram no fim da ordenação, como no Postgres. O início do ORDER BY tem de ser só de expressões do DISTINCT ON; senão, `42P10`. Conferido no PG17.
+- **DISTINCT** sem DISTINCT ON: toda expressão do ORDER BY tem de estar na lista de seleção (`42P10`).
+- **Parâmetro em HAVING** (`sum(valor) >= $1`): a inferência de tipo dá ao agregado o tipo do resultado (bigint para `count` e `sum` de int4), como no `check_aggregate`.
+
+## Números da suíte do Nimbus
+
+- Antes da etapa (`db11`): 1658 passando, 60 falhando.
+- Depois do commit `714c80a` (`db12`): 1659 passando, 59 falhando. Nenhuma mensagem de GROUP BY restante.
+- Dos 16 testes que falhavam por GROUP BY: 14 continuam falhando, todos com `0A000` de recursos de outras etapas (7 `sum(bigint)` precisando de numeric, 4 `DATE_PART`, 3 subconsulta). 2 passaram.
+- Duas falhas novas em `knex-nf-merchants` (delete e update, `duplicate key`): passam sozinhas (17/17, duas vezes). Atribuídas a dados compartilhados na suíte completa, como a instabilidade de `shopping-entries`. Não é regressão do GROUP BY.
+
+## Verificação final
+
+- Corpus `36-group-by.slt`: 40+ casos, conferidos contra o PG17, incluindo JOIN com GROUP BY e dependência pela PK.
+- Testes Rust, clippy, `npm test` (115) e `npm run test:wire` (34), com caso knex de HAVING com parâmetro nos dois modos.

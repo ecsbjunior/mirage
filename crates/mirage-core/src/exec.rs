@@ -1207,7 +1207,7 @@ fn concluir(
     if is_aggregate_query(select) || select.distinct.is_some() {
         let (metas, exprs) = projection(select, table)?;
         return if is_aggregate_query(select) {
-            group::concluir_agrupado(select, metas, exprs, cols, selected)
+            group::concluir_agrupado(select, table, metas, exprs, cols, selected)
         } else {
             group::concluir_linhas(select, metas, exprs, cols, selected)
         };

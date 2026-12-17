@@ -101,14 +101,14 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | Parâmetros `Buffer` ou arrays | `0A000` (só `createKnex`) | O `pg` converte arrays em texto antes de enviar, então pelo protocolo não dão erro |
 | `timestamp(p)`, `interval`, `date`, `time` | `0A000` | Só `timestamp`, `timestamptz` e `uuid`, sem precisão informada. Sessão sempre em UTC |
 | `gen_random_uuid()`, operadores de `jsonb` (`->`, `@>`) e o tipo `json` | `0A000` | Ainda não suportados. `jsonb` como coluna já é aceito |
-| `CREATE UNIQUE INDEX ... WHERE` (índice parcial) e outras opções de `CREATE INDEX` | `0A000` | Só `CREATE INDEX` simples |
+| `CREATE INDEX` com método, `INCLUDE` ou opções avançadas | `0A000` | Aceito: `WHERE` (índice parcial, `UNIQUE` vale só dentro do predicado), colunas simples em `btree` |
 | `ON CONFLICT ON CONSTRAINT`, `WHERE` no alvo ou no `DO UPDATE` | `0A000` | `ON CONFLICT (colunas)` com `DO NOTHING` ou `DO UPDATE SET` funciona, e o alvo precisa casar com uma chave única |
 | Chave estrangeira com `ON UPDATE` diferente de `NO ACTION`, `ON DELETE SET DEFAULT`, `DEFERRABLE` ou `MATCH FULL` | `0A000` | `ON DELETE` aceita `NO ACTION`, `RESTRICT`, `CASCADE` e `SET NULL`. Sem deferrable: a conferência é imediata, não ao fim da transação |
 | `information_schema` | `42P01` | Só `information_schema.tables` e `information_schema.columns`, somente leitura (o que o `hasTable` e o `hasColumn` do knex consultam) |
 | Funções de data (`extract`, `date_trunc`, somas com intervalo) | `42883` ou `0A000` | Só `now()` e `CURRENT_TIMESTAMP` |
+| `GROUP BY` com expressões, `HAVING`, `DISTINCT` e `DISTINCT ON` | `0A000` para `ROLLUP`, `CUBE`, `GROUPING SETS`, `GROUP BY ALL`, `GROUP BY` por posição ou por alias | Colunas fora de agregado e fora do `GROUP BY` dão `42803`. Com `GROUP BY` da chave primária, as outras colunas da tabela valem (como no Postgres). Dentro de JOIN, a dependência pela chave não vale ainda |
 | `JOIN ... ON` (INNER, LEFT) e `CROSS JOIN` | `0A000` para `USING`, `NATURAL`, `RIGHT`, `FULL`, FROM com vírgula e JOIN com subquery | Aceito com colunas qualificadas (`alias.coluna`) e `alias.*`. Erros de nome: `42702`, `42P01`, `42703`, `42712` |
 | `CREATE INDEX` não único | — | Catalogado, mas não acelera consultas ainda. `UNIQUE` é imposto |
-| `CREATE INDEX` com método, `WHERE`, `INCLUDE`, `DESC` | `0A000` | Só colunas simples em `btree` |
 | `ALTER TABLE` além de `ADD COLUMN` e `ADD CONSTRAINT UNIQUE` | `0A000` | Sem `DROP COLUMN`, `RENAME` ou `ALTER COLUMN` |
 | `DEFAULT` com `now()` numa coluna que não é de data | `42804` | Igual ao Postgres |
 | `submit` e `rowMode: 'array'` do `pg` | `0A000` (só `createKnex`) | Pelo protocolo, o `pg` de verdade é quem trata |

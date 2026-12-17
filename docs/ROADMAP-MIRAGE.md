@@ -59,13 +59,15 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 - `+` e `-` em expressões, com promoção de tipos do Postgres. Corpus `30-aritmetica.slt`.
 - `ON CONFLICT (colunas) DO NOTHING | DO UPDATE SET`, com `excluded.c`, conflito com a mesma linha duas vezes (`21000`), alvo que não é chave única (`42P10`) e atomicidade do comando. Corpus `31-on-conflict.slt`, conferido contra PG17. O UPDATE de upsert roda pelas mesmas checagens de chave, FK e RESTRICT do pai.
 - `jsonb` como coluna: entrada validada e canonizada como o Postgres (ordem das chaves, chave repetida, escala de número, escape). Exibe como o PG no protocolo, em texto e binário (byte de versão 1). Corpus `32-jsonb.slt`. Limites: operadores (`->`, `@>`) e comparação de `jsonb` com texto literal não canonizado dão diferença; `json` é recusado.
-- Pendentes para as migrations do Nimbus: `CREATE INDEX` com opções avançadas (índice parcial).
+- Índice parcial: `CREATE UNIQUE INDEX ... WHERE` (commit `8afc01a`, corpus `35-indice-parcial.slt`).
+- Pendentes para as migrations do Nimbus: `CREATE INDEX` com método, `INCLUDE` ou opções avançadas.
 - DROP TABLE, ALTER TABLE ADD COLUMN, CREATE/DROP INDEX, UNIQUE (inline, de tabela e por ALTER), timestamp e timestamptz, e o knex com DDL e datas (plano em `docs/PLANO-DDL-E-TIMESTAMP.md`, commits `50c5eea`, `0b8a88c`, `db78779`, `9a6edef`, `881c9cc`, `d38f72a`). Índice não único ainda não acelera consultas.
 - Bench após a etapa de índices: C2 lote de 10.000 com PK 104,2 ms (antes 103,7), sem PK 102,3 ms (antes 101,9). Diferença de 0,5%, dentro do limite de 10%.
 - Transações: BEGIN, COMMIT e ROLLBACK, `knex.transaction`, e transação abortada com `25P02` (etapas 1 a 4 de `docs/PLANO-TRANSACOES.md`).
 - Uma só chave primária por tabela, com 42P16 (commit `95fbd76`).
 - Índice hash na chave primária: lote de 10.000 com PK ficou em 1,02 vez o lote sem PK, antes 2,33 (`bench/resultados/pk-indice.md`).
-- count(*), count(expr), max, min e sum sem GROUP BY (commit `3547ab5`); DISTINCT e GROUP BY continuam pendentes.
+- count(*), count(expr), max, min e sum sem GROUP BY (commit `3547ab5`).
+- GROUP BY com expressões, HAVING (com parâmetros), DISTINCT e DISTINCT ON, com a regra de dependência pela chave primária (commits `714c80a` e `5516991`, plano em `docs/PLANO-GROUP-BY.md`). Pendentes: `GROUP BY` por posição ou alias, `ROLLUP`/`CUBE`, dependência pela chave dentro de JOIN, e funções de data em GROUP BY (`DATE_PART`, `DATE_TRUNC`).
 - JOIN: INNER, LEFT e CROSS, com colunas qualificadas e `alias.*`, 2 ou mais tabelas (plano em `docs/PLANO-JOIN.md`). Pendentes: JOIN com subquery no FROM, `USING` e `NATURAL`.
 - LIKE, ILIKE e coalesce (commit `071c5da`).
 - UPDATE e DELETE, com `DEFAULT`, parâmetros, tags do protocolo e knex. C4-U ~70 ms e C4-D ~86 ms por 1000 chamadas (`bench/resultados/dml.md`).

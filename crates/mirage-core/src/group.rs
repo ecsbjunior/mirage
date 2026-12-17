@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use crate::catalog::Column;
+use crate::catalog::{Column, Table};
 use crate::error::{Error, Result, sqlstate};
 use crate::exec::{aggregate, any_node, compare_keys, constant_count, eval, passes};
 use crate::index::IndexKey;
@@ -28,31 +28,70 @@ type Item = (Vec<Value>, Vec<Value>, Vec<Value>);
 /// filtradas.
 pub(crate) fn concluir_agrupado(
     select: &Select,
+    table: Option<&Table>,
     metas: Vec<ColumnMeta>,
     exprs: Vec<Expr>,
     cols: &[Column],
     linhas: Vec<&Vec<Value>>,
 ) -> Result<QueryResult> {
     checar_distinct(select, &exprs)?;
-    verificar_todas(select, &exprs)?;
+    let dep = dependentes(select, table);
+    verificar_todas(select, &exprs, &dep)?;
 
     let grupos = agrupar(select, linhas, cols)?;
+    let ctx = Ctx {
+        select,
+        dep: &dep,
+        cols,
+    };
     let grupos = match &select.having {
         None => grupos,
         Some(h) => {
-            verificar_agrupamento(h, &select.group_by)?;
+            verificar_agrupamento(h, &select.group_by, &dep)?;
             let mut mantidos = Vec::new();
             for g in grupos {
-                if passes(&avaliar_grupo(h, select, &g, cols)?) {
+                if passes(&ctx.avaliar(h, &g)?) {
                     mantidos.push(g);
                 }
             }
             mantidos
         }
     };
-    finalizar(select, metas, &exprs, grupos, |e, g| {
-        avaliar_grupo(e, select, g, cols)
-    })
+    finalizar(select, metas, &exprs, grupos, |e, g| ctx.avaliar(e, g))
+}
+
+/// Contexto fixo de uma consulta agrupada.
+struct Ctx<'a> {
+    select: &'a Select,
+    /// Colunas que dependem da chave primária agrupada (valem o valor da primeira linha).
+    dep: &'a [String],
+    cols: &'a [Column],
+}
+
+impl Ctx<'_> {
+    fn avaliar(&self, e: &Expr, grupo: &Grupo) -> Result<Value> {
+        let trocada = substituir(e, self, grupo)?;
+        eval(&trocada, &[], &[])
+    }
+}
+
+/// Com GROUP BY da chave primária de uma tabela, o Postgres aceita as outras colunas dela, pois
+/// cada grupo tem uma linha só. Só vale para tabela única (a vista de JOIN não tem chave).
+fn dependentes(select: &Select, table: Option<&Table>) -> Vec<String> {
+    let Some(t) = table else { return Vec::new() };
+    let Some(pk) = t.pk_column() else {
+        return Vec::new();
+    };
+    let nome_pk = &t.columns[pk].name;
+    let agrupa_pela_pk = select
+        .group_by
+        .iter()
+        .any(|g| matches!(g, Expr::Column(c) if c == nome_pk));
+    if agrupa_pela_pk {
+        t.columns.iter().map(|c| c.name.clone()).collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// Consulta sem agregação, com DISTINCT ou DISTINCT ON. Cada linha vira um contexto.
@@ -105,19 +144,24 @@ fn agrupar<'a>(
 }
 
 /// Avalia uma expressão para um grupo: troca as chaves e os agregados por valores e calcula.
-fn avaliar_grupo(e: &Expr, select: &Select, grupo: &Grupo, cols: &[Column]) -> Result<Value> {
-    let trocada = substituir(e, &select.group_by, grupo, cols)?;
-    eval(&trocada, &[], &[])
-}
-
-fn substituir(e: &Expr, chaves: &[Expr], grupo: &Grupo, cols: &[Column]) -> Result<Expr> {
+fn substituir(e: &Expr, ctx: &Ctx, grupo: &Grupo) -> Result<Expr> {
+    let chaves = &ctx.select.group_by;
     if let Some(i) = chaves.iter().position(|k| k == e) {
         return Ok(Expr::Literal(grupo.chave[i].clone()));
     }
-    let r = |x: &Expr| substituir(x, chaves, grupo, cols);
+    let r = |x: &Expr| substituir(x, ctx, grupo);
     Ok(match e {
         Expr::Aggregate { func, arg } => {
-            Expr::Literal(aggregate(*func, arg.as_deref(), &grupo.linhas, cols)?)
+            Expr::Literal(aggregate(*func, arg.as_deref(), &grupo.linhas, ctx.cols)?)
+        }
+        Expr::Column(c) if ctx.dep.contains(c) => {
+            // Dependente da chave: a linha do grupo é uma só, então vale a primeira.
+            let i = ctx.cols.iter().position(|col| col.name == *c);
+            let valor = match (i, grupo.linhas.first()) {
+                (Some(i), Some(linha)) => linha[i].clone(),
+                _ => Value::Null,
+            };
+            Expr::Literal(valor)
         }
         Expr::Column(c) => return Err(coluna_fora_do_grupo(c)),
         Expr::Literal(_) | Expr::Param(_) | Expr::Default | Expr::Function(_) => e.clone(),
@@ -154,12 +198,13 @@ fn substituir(e: &Expr, chaves: &[Expr], grupo: &Grupo, cols: &[Column]) -> Resu
 }
 
 /// Checagem estática: toda coluna fora de agregado precisa aparecer como chave de GROUP BY.
-fn verificar_agrupamento(e: &Expr, chaves: &[Expr]) -> Result<()> {
+fn verificar_agrupamento(e: &Expr, chaves: &[Expr], dep: &[String]) -> Result<()> {
     if chaves.contains(e) {
         return Ok(());
     }
-    let v = |x: &Expr| verificar_agrupamento(x, chaves);
+    let v = |x: &Expr| verificar_agrupamento(x, chaves, dep);
     match e {
+        Expr::Column(c) if dep.contains(c) => Ok(()),
         Expr::Column(c) => Err(coluna_fora_do_grupo(c)),
         Expr::Aggregate { arg: Some(a), .. }
             if any_node(a, &|x| matches!(x, Expr::Aggregate { .. })) =>
@@ -192,16 +237,16 @@ fn verificar_agrupamento(e: &Expr, chaves: &[Expr]) -> Result<()> {
 }
 
 /// Confere a projeção, ORDER BY e DISTINCT ON contra as chaves de GROUP BY.
-fn verificar_todas(select: &Select, exprs: &[Expr]) -> Result<()> {
+fn verificar_todas(select: &Select, exprs: &[Expr], dep: &[String]) -> Result<()> {
     for e in exprs {
-        verificar_agrupamento(e, &select.group_by)?;
+        verificar_agrupamento(e, &select.group_by, dep)?;
     }
     for o in &select.order_by {
-        verificar_agrupamento(&o.expr, &select.group_by)?;
+        verificar_agrupamento(&o.expr, &select.group_by, dep)?;
     }
     if let Some(Distinct::Em(es)) = &select.distinct {
         for e in es {
-            verificar_agrupamento(e, &select.group_by)?;
+            verificar_agrupamento(e, &select.group_by, dep)?;
         }
     }
     Ok(())
