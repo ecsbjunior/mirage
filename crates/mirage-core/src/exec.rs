@@ -1701,10 +1701,7 @@ fn check_aggregate(
         (AggFunc::Max | AggFunc::Min, t) => Ok(Some(t)),
         (AggFunc::Sum, DataType::Int2 | DataType::Int4) => Ok(Some(DataType::Int8)),
         (AggFunc::Sum, DataType::Float8) => Ok(Some(DataType::Float8)),
-        (AggFunc::Sum, DataType::Int8) => Err(Error::new(
-            sqlstate::FEATURE_NOT_SUPPORTED,
-            "sum(bigint) precisa de numeric, que ainda não existe no mirage",
-        )),
+        (AggFunc::Sum, DataType::Int8) => Ok(Some(DataType::Numeric)),
         (_, t) => Err(undefined_aggregate(func, t)),
     }
 }
@@ -1877,11 +1874,22 @@ pub(crate) fn aggregate(
                     .sum();
                 return Ok(Value::Float8(total));
             }
+            // `sum(bigint)` dá `numeric`: a soma não estoura em `i128`.
+            if valores.iter().any(|v| matches!(v, Value::Int8(_))) {
+                let total: i128 = valores
+                    .iter()
+                    .map(|v| match v {
+                        Value::Int8(n) => i128::from(*n),
+                        Value::Int4(n) => i128::from(*n),
+                        _ => 0,
+                    })
+                    .sum();
+                return Ok(Value::Numeric(total));
+            }
             let mut total: i64 = 0;
             for v in &valores {
                 let n = match v {
                     Value::Int4(n) => i64::from(*n),
-                    Value::Int8(n) => *n,
                     _ => 0,
                 };
                 total = total.checked_add(n).ok_or_else(|| {
@@ -1978,7 +1986,7 @@ fn arith(op: ArithOp, x: &Value, y: &Value) -> Result<Value> {
 fn is_numeric(ty: DataType) -> bool {
     matches!(
         ty,
-        DataType::Int2 | DataType::Int4 | DataType::Int8 | DataType::Float8
+        DataType::Int2 | DataType::Int4 | DataType::Int8 | DataType::Float8 | DataType::Numeric
     )
 }
 

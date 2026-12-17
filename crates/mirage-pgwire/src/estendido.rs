@@ -155,6 +155,7 @@ fn sample_values(types: &[DataType]) -> Vec<Value> {
             DataType::TimestampTz => Value::TimestampTz(0),
             DataType::Uuid => Value::Uuid([0; 16]),
             DataType::Jsonb => Value::Text("null".to_owned()),
+            DataType::Numeric => Value::Numeric(0),
         })
         .collect()
 }
@@ -242,6 +243,19 @@ fn decode_param(portal: &Portal<Stmt>, idx: usize, ty: DataType) -> PgWireResult
                         return Value::from_text(ty, &s).map_err(|e| user_error(&e));
                     }
                 }
+            }
+        }
+        // `numeric` só chega como texto. Nenhum parâmetro é inferido com esse tipo hoje.
+        DataType::Numeric => {
+            if portal.parameter_format.is_binary(idx) {
+                return Err(user_error(&Error::new(
+                    mirage_core::error::sqlstate::FEATURE_NOT_SUPPORTED,
+                    "parâmetro numeric em binário não suportado",
+                )));
+            }
+            match portal.parameter::<String>(idx, &Type::TEXT)? {
+                None => Ok(Value::Null),
+                Some(s) => return Value::from_text(ty, &s).map_err(|e| user_error(&e)),
             }
         }
         // Binário: microssegundos desde 2000-01-01. Texto: o mesmo que a coluna aceitaria.

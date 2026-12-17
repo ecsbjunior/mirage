@@ -1,0 +1,45 @@
+# sum(bigint) dá numeric: soma exata, sem estourar bigint. Conferido contra o PostgreSQL 17.
+# limpar: sb1
+
+statement ok
+CREATE TABLE sb1 (id int4 PRIMARY KEY, v int8, qtd int4);
+
+statement ok
+INSERT INTO sb1 VALUES (1, 3000000000, 1), (2, 4000000000, 2), (3, NULL, 3);
+
+query I
+SELECT sum(v) FROM sb1
+----
+7000000000
+
+query I
+SELECT sum(v) FROM sb1 WHERE id > 9
+----
+NULL
+
+# sum(int4) continua dando bigint.
+query I
+SELECT sum(qtd) FROM sb1
+----
+6
+
+query I
+SELECT sum(v) = 7000000000 FROM sb1
+----
+t
+
+query I
+SELECT id FROM sb1 GROUP BY id HAVING sum(v) >= 3000000000 ORDER BY id
+----
+1
+2
+
+query I
+SELECT DISTINCT sum(v) FROM sb1
+----
+7000000000
+
+query I
+SELECT count(*) FROM (SELECT v FROM sb1 UNION ALL SELECT v FROM sb1 UNION ALL SELECT v FROM sb1) AS x HAVING sum(v) > 9000000000
+----
+9

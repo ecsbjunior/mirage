@@ -173,7 +173,7 @@ pub(crate) fn compatible(a: DataType, b: DataType) -> bool {
     let numeric = |t: DataType| {
         matches!(
             t,
-            DataType::Int2 | DataType::Int4 | DataType::Int8 | DataType::Float8
+            DataType::Int2 | DataType::Int4 | DataType::Int8 | DataType::Float8 | DataType::Numeric
         )
     };
     let data = |t: DataType| matches!(t, DataType::Timestamp | DataType::TimestampTz);
@@ -362,6 +362,7 @@ pub(crate) fn static_type(e: &Expr, table: Option<&Table>) -> Option<DataType> {
             (AggFunc::Count, _) => Some(DataType::Int8),
             (AggFunc::Sum, Some(a)) => match static_type(a, table)? {
                 DataType::Int2 | DataType::Int4 => Some(DataType::Int8),
+                DataType::Int8 => Some(DataType::Numeric),
                 DataType::Float8 => Some(DataType::Float8),
                 _ => None,
             },

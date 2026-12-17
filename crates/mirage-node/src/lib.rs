@@ -314,6 +314,8 @@ fn push_value(out: &mut String, v: &Value) {
             let _ = write!(out, "{n}");
         }
         Value::Int8(n) => push_json_str(out, &n.to_string()),
+        // `numeric` vai como string, como o pg devolve.
+        Value::Numeric(n) => push_json_str(out, &n.to_string()),
         Value::Float8(n) if n.is_finite() => {
             let _ = write!(out, "{n}");
         }

@@ -20,6 +20,8 @@ pub enum DataType {
     Uuid,
     /// `jsonb`: guardado como texto canônico (ver `jsonb.rs`).
     Jsonb,
+    /// `numeric` sem escala: só inteiros, em `i128`. É o tipo do resultado de `sum(bigint)`.
+    Numeric,
 }
 
 impl DataType {
@@ -36,6 +38,7 @@ impl DataType {
             DataType::TimestampTz => "timestamp with time zone",
             DataType::Uuid => "uuid",
             DataType::Jsonb => "jsonb",
+            DataType::Numeric => "numeric",
         }
     }
 }
@@ -55,6 +58,8 @@ pub enum Value {
     TimestampTz(i64),
     /// Os 16 bytes do `uuid`.
     Uuid([u8; 16]),
+    /// `numeric` inteiro (ver `DataType::Numeric`).
+    Numeric(i128),
 }
 
 impl Value {
@@ -69,6 +74,7 @@ impl Value {
             Value::Timestamp(_) => Some(DataType::Timestamp),
             Value::TimestampTz(_) => Some(DataType::TimestampTz),
             Value::Uuid(_) => Some(DataType::Uuid),
+            Value::Numeric(_) => Some(DataType::Numeric),
         }
     }
 
@@ -101,6 +107,24 @@ impl Value {
             (v @ Value::Bool(_), DataType::Bool) => Ok(v),
 
             (v @ Value::Uuid(_), DataType::Uuid) => Ok(v),
+
+            (Value::Numeric(n), DataType::Numeric) => Ok(Value::Numeric(n)),
+            (Value::Numeric(n), DataType::Int8) => {
+                i64::try_from(n).map(Value::Int8).map_err(|_| {
+                    Error::new(sqlstate::NUMERIC_VALUE_OUT_OF_RANGE, "bigint out of range")
+                })
+            }
+            (Value::Numeric(n), DataType::Int4) => i32::try_from(n)
+                .map(Value::Int4)
+                .map_err(|_| out_of_range()),
+            (Value::Numeric(n), DataType::Float8) => Ok(Value::Float8(n as f64)),
+            (Value::Int4(v), DataType::Numeric) => Ok(Value::Numeric(i128::from(v))),
+            (Value::Int8(v), DataType::Numeric) => Ok(Value::Numeric(i128::from(v))),
+            (Value::Text(s), DataType::Numeric) => s
+                .trim()
+                .parse::<i128>()
+                .map(Value::Numeric)
+                .map_err(|_| invalid_text(&s, DataType::Numeric)),
             (Value::Text(s), DataType::Jsonb) => crate::jsonb::canonico(&s).map(Value::Text),
             (Value::Text(s), DataType::Uuid) => match parse_uuid(&s) {
                 Some(bytes) => Ok(Value::Uuid(bytes)),
@@ -182,6 +206,7 @@ impl Value {
             Value::Timestamp(us) => Some(crate::datetime::formatar(*us, false)),
             Value::TimestampTz(us) => Some(crate::datetime::formatar(*us, true)),
             Value::Uuid(b) => Some(format_uuid(b)),
+            Value::Numeric(n) => Some(n.to_string()),
         }
     }
 
@@ -192,9 +217,13 @@ impl Value {
             (Null, _) | (_, Null) => None,
             (Int4(a), Int4(b)) => Some(a.cmp(b)),
             (Int4(_) | Int8(_), Int4(_) | Int8(_)) => Some(as_i64(self).cmp(&as_i64(other))),
-            (Int4(_) | Int8(_) | Float8(_), Int4(_) | Int8(_) | Float8(_)) => {
-                Some(as_f64(self).total_cmp(&as_f64(other)))
+            (Numeric(_) | Int4(_) | Int8(_), Numeric(_) | Int4(_) | Int8(_)) => {
+                Some(as_i128(self).cmp(&as_i128(other)))
             }
+            (
+                Int4(_) | Int8(_) | Numeric(_) | Float8(_),
+                Int4(_) | Int8(_) | Numeric(_) | Float8(_),
+            ) => Some(as_f64(self).total_cmp(&as_f64(other))),
             (Text(a), Text(b)) => Some(a.cmp(b)),
             (Bool(a), Bool(b)) => Some(a.cmp(b)),
             (Timestamp(a) | TimestampTz(a), Timestamp(b) | TimestampTz(b)) => Some(a.cmp(b)),
@@ -226,6 +255,7 @@ fn io_text(v: &Value) -> String {
         Value::Timestamp(us) => crate::datetime::formatar(*us, false),
         Value::TimestampTz(us) => crate::datetime::formatar(*us, true),
         Value::Uuid(b) => format_uuid(b),
+        Value::Numeric(n) => n.to_string(),
     }
 }
 
@@ -284,10 +314,20 @@ fn as_i64(v: &Value) -> i64 {
     }
 }
 
+fn as_i128(v: &Value) -> i128 {
+    match v {
+        Value::Int4(n) => i128::from(*n),
+        Value::Int8(n) => i128::from(*n),
+        Value::Numeric(n) => *n,
+        _ => unreachable!("as_i128 chamado com tipo não inteiro"),
+    }
+}
+
 fn as_f64(v: &Value) -> f64 {
     match v {
         Value::Int4(n) => f64::from(*n),
         Value::Int8(n) => *n as f64,
+        Value::Numeric(n) => *n as f64,
         Value::Float8(n) => *n,
         _ => unreachable!("as_f64 chamado com tipo não numérico"),
     }

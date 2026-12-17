@@ -540,6 +540,22 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         .orderBy('a.id');
       assert.deepEqual(join_com_parametro.map((r) => r.id), [1, 2]);
 
+    test('sum de bigint é exato e volta como texto (numeric)', async () => {
+      await knex.schema.createTable('ksum8', (t) => {
+        t.integer('id').primary();
+        t.bigInteger('v');
+      });
+      await knex('ksum8').insert([
+        { id: 1, v: '3000000000' },
+        { id: 2, v: '4000000000' },
+        { id: 3, v: null },
+      ]);
+      const [{ s }] = await knex('ksum8').sum('v as s');
+      assert.equal(String(s), '7000000000');
+      const grandes = await knex('ksum8').select('id').groupBy('id').havingRaw('sum(v) >= ?', [3000000000]).orderBy('id');
+      assert.deepEqual(grandes.map((r) => r.id), [1, 2]);
+    });
+
       const uniao = await knex
         .select('*')
         .from(

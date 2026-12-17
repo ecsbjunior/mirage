@@ -23,7 +23,34 @@ pub fn pg_type(ty: DataType) -> (Type, i16) {
         DataType::TimestampTz => (Type::TIMESTAMPTZ, 8),
         DataType::Uuid => (Type::UUID, 16),
         DataType::Jsonb => (Type::JSONB, -1),
+        DataType::Numeric => (Type::NUMERIC, -1),
     }
+}
+
+/// Binário do `numeric` do Postgres para um inteiro: `ndigits`, `weight`, `sign`, `dscale` e os
+/// grupos de 4 dígitos decimais, do mais significativo. Grupos finais zerados não são enviados.
+pub fn numeric_binario(n: i128) -> Vec<u8> {
+    let sinal: u16 = if n < 0 { 0x4000 } else { 0 };
+    let mut resto = n.unsigned_abs();
+    let mut grupos: Vec<u16> = Vec::new();
+    while resto > 0 {
+        grupos.push((resto % 10_000) as u16);
+        resto /= 10_000;
+    }
+    grupos.reverse();
+    let peso = grupos.len().saturating_sub(1) as i16;
+    while grupos.last() == Some(&0) {
+        grupos.pop();
+    }
+    let mut out = Vec::with_capacity(8 + 2 * grupos.len());
+    out.extend_from_slice(&(grupos.len() as i16).to_be_bytes());
+    out.extend_from_slice(&peso.to_be_bytes());
+    out.extend_from_slice(&sinal.to_be_bytes());
+    out.extend_from_slice(&0i16.to_be_bytes());
+    for g in grupos {
+        out.extend_from_slice(&(g as i16).to_be_bytes());
+    }
+    out
 }
 
 /// Tipo do mirage para um OID do protocolo. `None` quando não é um tipo do MVP.
@@ -85,6 +112,9 @@ fn encode_binary(
         }
         Value::Int4(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
         Value::Int8(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
+        Value::Numeric(v) => {
+            encoder.encode_field_with_type_and_format(&Some(numeric_binario(*v)), ty, bin, opts)
+        }
         Value::Float8(v) => encoder.encode_field_with_type_and_format(&Some(*v), ty, bin, opts),
         // Binário do jsonb: um byte de versão (1) seguido do texto.
         Value::Text(v) if *ty == Type::JSONB => {
