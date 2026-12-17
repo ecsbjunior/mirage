@@ -2379,6 +2379,26 @@ fn is_time(ty: DataType) -> bool {
 /// (`where data >= '2026-01-01'`, `where id = '1'`, `now() > '2000-01-01'`). Texto que não
 /// converte dá o erro do tipo, como lá.
 fn coerce_text_literals(stmt: &mut Statement, db: &Database, session: &Session) -> Result<()> {
+    // Com FROM, a condição usa nomes da fonte: resolve como no JOIN, ajusta contra a vista e
+    // guarda a forma canônica (a resolução é idempotente, então a execução não muda).
+    if let Statement::Update {
+        table,
+        assignments,
+        filter,
+        from: Some(origem),
+    } = &*stmt
+    {
+        let sel = select_de_update(table, assignments, filter.as_ref(), origem);
+        let (resolvida, juncao) = join::resolver_consulta(&sel, db, session)?;
+        let Some(mut condicao) = resolvida.joins[0].on.clone() else {
+            return Ok(());
+        };
+        ajustar_arvore(&mut condicao, Some(&juncao.vista))?;
+        if let Statement::Update { filter, .. } = stmt {
+            *filter = Some(condicao);
+        }
+        return Ok(());
+    }
     let nome = match &*stmt {
         Statement::Select(s) => s.from.clone(),
         Statement::Update { table, .. } | Statement::Delete { table, .. } => Some(table.clone()),
@@ -2402,21 +2422,32 @@ fn coerce_text_literals(stmt: &mut Statement, db: &Database, session: &Session) 
     };
     let mut failure = None;
     for_each_expr_mut(stmt, &mut |top| {
-        visit_mut(top, &mut |node| match node {
-            Expr::Compare { left, right, .. } => {
-                ajustar_literal(left, right, table, &mut failure);
-                ajustar_literal(right, left, table, &mut failure);
-            }
-            Expr::InList { expr, list, .. } => {
-                for item in list.iter_mut() {
-                    ajustar_literal(item, expr, table, &mut failure);
-                    ajustar_literal(expr, item, table, &mut failure);
-                }
-            }
-            _ => {}
-        });
+        ajustar_no_no(top, table, &mut failure);
     });
     failure.map_or(Ok(()), Err)
+}
+
+/// Ajusta os literais de texto de uma árvore contra as colunas de `table`.
+fn ajustar_arvore(e: &mut Expr, table: Option<&Table>) -> Result<()> {
+    let mut failure = None;
+    ajustar_no_no(e, table, &mut failure);
+    failure.map_or(Ok(()), Err)
+}
+
+fn ajustar_no_no(top: &mut Expr, table: Option<&Table>, failure: &mut Option<Error>) {
+    visit_mut(top, &mut |node| match node {
+        Expr::Compare { left, right, .. } => {
+            ajustar_literal(left, right, table, failure);
+            ajustar_literal(right, left, table, failure);
+        }
+        Expr::InList { expr, list, .. } => {
+            for item in list.iter_mut() {
+                ajustar_literal(item, expr, table, failure);
+                ajustar_literal(expr, item, table, failure);
+            }
+        }
+        _ => {}
+    });
 }
 
 /// Se `lit` é texto e `outro` tem tipo conhecido (coluna ou literal) que não é texto,
@@ -2562,7 +2593,7 @@ fn default_outside_insert() -> Error {
 pub(crate) fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value> {
     Ok(match expr {
         Expr::Default => return Err(default_outside_insert()),
-        Expr::Cast { expr, ty } => eval(expr, row, cols)?.coerce_to(*ty)?,
+        Expr::Cast { expr, ty } => eval(expr, row, cols)?.cast_to(*ty)?,
         Expr::Like {
             expr,
             pattern,

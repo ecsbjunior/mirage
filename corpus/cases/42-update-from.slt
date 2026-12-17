@@ -57,3 +57,19 @@ SELECT qtd FROM uf1 WHERE id = 3
 
 statement error 42703
 UPDATE uf1 SET qtd = 0 FROM (SELECT 1 AS x) AS f WHERE f.nao_existe = 1
+
+# Literal de texto comparado com coluna uuid: ajustado ao tipo da coluna, como no PG.
+statement ok
+UPDATE uf1 SET qtd = qtd + 1 FROM (SELECT 1 AS x) AS f WHERE uf1.empresa = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
+
+query I
+SELECT qtd FROM uf1 ORDER BY id
+----
+16
+21
+0
+
+# RETURNING com FROM não é suportado (o RETURNING só vê a tabela alvo): 0A000. O PG aceita.
+# skip: postgres
+statement error 0A000
+UPDATE uf1 SET qtd = 0 FROM (SELECT 1 AS x) AS f WHERE uf1.id = 3 RETURNING uf1.id

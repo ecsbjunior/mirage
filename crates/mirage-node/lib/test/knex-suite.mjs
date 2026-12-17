@@ -576,6 +576,34 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       );
     });
 
+    test('forUpdate não serializa: a transação que comita depois da outra falha com 40001', async () => {
+      await knex.schema.createTable('kcon', (t) => {
+        t.integer('id').primary();
+        t.integer('qtd');
+      });
+      await knex('kcon').insert([{ id: 1, qtd: 10 }]);
+      // Com o PostgreSQL, a segunda transação esperaria no FOR UPDATE e o total seria 20, sem erro.
+      // No mirage, quem comita depois de outra alteração falha no COMMIT com 40001.
+      const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
+      const primeira = knex.transaction(async (trx) => {
+        const r = await trx('kcon').where('id', 1).forUpdate().first();
+        await pausa(200);
+        await trx('kcon').where('id', 1).update({ qtd: r.qtd + 5 });
+      });
+      const segunda = knex.transaction(async (trx) => {
+        await pausa(50);
+        const r = await trx('kcon').where('id', 1).forUpdate().first();
+        await pausa(50);
+        await trx('kcon').where('id', 1).update({ qtd: r.qtd + 5 });
+      });
+      const [a, b] = await Promise.allSettled([primeira, segunda]);
+      assert.equal(b.status, 'fulfilled');
+      assert.equal(a.status, 'rejected');
+      assert.equal(a.reason.code, '40001');
+      const [{ qtd }] = await knex('kcon').select('qtd').where('id', 1);
+      assert.equal(qtd, 15);
+    });
+
     test('forUpdate dentro de transação lê a linha e atualiza', async () => {
       await knex.schema.createTable('kfu', (t) => {
         t.integer('id').primary();

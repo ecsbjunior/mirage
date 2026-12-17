@@ -98,8 +98,8 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | `stream()` do knex | `0A000` | Só `createKnex` (no protocolo, o `pg` de verdade decide) |
 | `.timeout(ms, { cancel: true })` | erro do knex | O mirage não cancela consultas em andamento |
 | `sum` de `bigint` | — | Dá `numeric` exato (inteiro), que volta como string, como no Postgres. Sem casas decimais |
-| `SELECT ... FOR UPDATE` / `FOR SHARE` | `0A000` com `OF`, `NOWAIT`, `SKIP LOCKED`, ou com agregado, `GROUP BY` e `DISTINCT` | Aceito sem travas: dentro de transação, o conflito sai no COMMIT (`40001`). Ver `docs/PLANO-FOR-UPDATE.md` |
-| `UPDATE ... FROM` | `0A000` para mais de uma fonte, `JOIN` dentro da fonte e `FROM` antes do `SET` | Aceito com tabela ou subconsulta (`UNION ALL` dentro), com parâmetros. Cada linha alvo casa com a primeira linha da fonte. Ver `docs/PLANO-UPDATE-FROM.md` |
+| `SELECT ... FOR UPDATE` / `FOR SHARE` | `0A000` com `OF`, `NOWAIT`, `SKIP LOCKED`, ou com agregado, `GROUP BY`, `HAVING` e `DISTINCT` | Aceito, mas sem travas: não serializa. A transação que comita depois de outra alteração falha com `40001` em vez de esperar como no Postgres. Ver `docs/PLANO-FOR-UPDATE.md` |
+| `UPDATE ... FROM` | `0A000` para mais de uma fonte, `JOIN` dentro da fonte, `FROM` antes do `SET` e `RETURNING` | Aceito com tabela ou subconsulta (`UNION ALL` dentro), com parâmetros. Cada linha alvo casa com a primeira linha da fonte. Ver `docs/PLANO-UPDATE-FROM.md` |
 | Casts `::tipo` e `CAST(... AS tipo)` | `0A000` para tipos fora de `uuid`, inteiros, `text`, `boolean`, `float8`, `jsonb`, `timestamp` e `timestamptz` | Com parâmetros: `$1::uuid` declara o tipo |
 | `float()` / tipo `real` | `0A000` | Use `double` |
 | Parâmetros `Buffer` ou arrays | `0A000` (só `createKnex`) | O `pg` converte arrays em texto antes de enviar, então pelo protocolo não dão erro |

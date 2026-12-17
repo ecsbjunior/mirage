@@ -82,6 +82,33 @@ impl Value {
         matches!(self, Value::Null)
     }
 
+    /// Converte o valor num cast explícito (`::` ou `CAST`). Como no PG, float vai para inteiro
+    /// arredondando (metade para longe de zero), e booleano vai para inteiro e volta. O resto
+    /// segue a regra de atribuição de `coerce_to`.
+    pub fn cast_to(self, ty: DataType) -> Result<Value> {
+        match (&self, ty) {
+            (Value::Float8(f), DataType::Int2 | DataType::Int4 | DataType::Int8) => {
+                let r = f.round();
+                // Fora da faixa de bigint, ou NaN/infinito: o erro é o do tipo de destino.
+                if !r.is_finite() || r < -9.223_372_036_854_776e18 || r >= 9.223_372_036_854_776e18
+                {
+                    let msg = match ty {
+                        DataType::Int2 => "smallint out of range",
+                        DataType::Int4 => "integer out of range",
+                        _ => "bigint out of range",
+                    };
+                    return Err(Error::new(sqlstate::NUMERIC_VALUE_OUT_OF_RANGE, msg));
+                }
+                Value::Int8(r as i64).coerce_to(ty)
+            }
+            (Value::Bool(b), DataType::Int4) => Ok(Value::Int4(i32::from(*b))),
+            (Value::Bool(b), DataType::Int8) => Ok(Value::Int8(i64::from(*b))),
+            (Value::Int4(v), DataType::Bool) => Ok(Value::Bool(*v != 0)),
+            (Value::Int8(v), DataType::Bool) => Ok(Value::Bool(*v != 0)),
+            _ => self.coerce_to(ty),
+        }
+    }
+
     /// Converte o valor para o tipo de uma coluna, como em uma atribuição (`INSERT`).
     pub fn coerce_to(self, ty: DataType) -> Result<Value> {
         if self.is_null() {

@@ -309,6 +309,10 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                     return unsupported("UPDATE FROM antes do SET");
                 }
             };
+            // Com FROM, o RETURNING só enxerga a tabela alvo: a fonte no RETURNING não é suportada.
+            if from.is_some() && up.returning.is_some() {
+                return unsupported("RETURNING em UPDATE ... FROM");
+            }
             let table = single_table(&up.table)?;
             let mut assignments: Vec<(String, Expr)> = Vec::with_capacity(up.assignments.len());
             for a in &up.assignments {
@@ -569,8 +573,8 @@ fn translate_query(mut q: ast::Query) -> Result<Statement> {
     if q.with.is_some() || q.fetch.is_some() || q.for_clause.is_some() {
         return unsupported("WITH, FETCH ou FOR XML/JSON em SELECT");
     }
-    // `FOR UPDATE` e `FOR SHARE` simples: aceitos sem travas. Dentro de transação, a
-    // concorrência é resolvida no COMMIT (40001), então nenhuma escrita se perde. Ver
+    // `FOR UPDATE` e `FOR SHARE` simples são aceitos sem travas. O mirage não bloqueia linha:
+    // o COMMIT recusa a transação que comitaria por cima de outra alteração (40001). Ver
     // docs/PLANO-FOR-UPDATE.md. Com OF, NOWAIT ou SKIP LOCKED o comportamento muda: recusado.
     if q.locks
         .iter()
@@ -1123,7 +1127,12 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
                 ast::Value::Number(text, _) => Expr::Literal(number_value(&format!("-{text}"))?),
                 _ => return unsupported("menos unário sobre algo que não é número"),
             },
-            _ => return unsupported("menos unário sobre expressão"),
+            // Sobre expressão, `-e` é `0 - e`, como no PG para tipos numéricos.
+            outra => Expr::Arith {
+                op: ArithOp::Sub,
+                left: Box::new(Expr::Literal(Value::Int4(0))),
+                right: Box::new(expr(outra)?),
+            },
         },
         E::UnaryOp {
             op: UnaryOperator::Not,

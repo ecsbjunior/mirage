@@ -4,18 +4,31 @@ Status: implementado. Motivação: o Nimbus usa `forUpdate()` do knex em três c
 dentro de `knex.transaction`. Antes, o mirage recusava com `0A000` ("WITH, FETCH, locks ou FOR em
 SELECT").
 
-## Decisão: aceitar sem travas
+## Decisão: aceitar sem travas (limite conhecido)
 
-O mirage roda uma transação por vez no processo. Não há outra sessão que espere por uma trava.
-Dentro de uma transação, a proteção contra escrita concorrente é a que já existe: o COMMIT confere
-as linhas e devolve `40001` quando há conflito, então nenhuma atualização se perde. Por isso,
-`FOR UPDATE` e `FOR SHARE` simples são aceitos e não seguram nada. O efeito observável (a leitura
-e a escrita seguintes dentro da transação) é o mesmo do PostgreSQL para um único processo.
+`FOR UPDATE` e `FOR SHARE` simples são aceitos e não seguram linha nenhuma. O mirage não tem
+travas de linha. Cada transação trabalha numa cópia do banco, e o COMMIT só passa se o banco
+compartilhado não mudou desde o `BEGIN`. Se mudou, o COMMIT falha com `40001`
+("could not serialize access due to concurrent update"), e nenhuma escrita se perde em silêncio.
 
-Não foi aceito, de propósito, o que muda a espera ou o conjunto de linhas:
+O que muda em relação ao PostgreSQL, medido com duas transações intercaladas:
+
+| Cenário (qtd = 10, as duas leem com `FOR UPDATE` e somam 5) | PostgreSQL 17 | mirage |
+| --- | --- | --- |
+| Uma comita, depois a outra | a segunda espera no `FOR UPDATE`, lê 15 e grava 20, sem erro | a que comitou por último falha com `40001`; o total é 15 |
+
+Ou seja: o `FOR UPDATE` não serializa. Ele não transforma a espera em leitura nova, e o erro chega
+ao aplicativo, que precisa repetir a transação. O Nimbus não repete hoje, então esse caso aparece
+como erro. Os testes que fixam esse comportamento são `knex-suite.mjs` ("forUpdate não serializa")
+e `wire/update-from-lock.test.mjs` (pelo protocolo, com dois clientes `pg`).
+
+Implementar travas de verdade (a segunda espera) é uma decisão de produto. Não foi feito sem
+confirmação.
+
+Não foi aceito, de propósito:
 
 - `OF tabela`, `NOWAIT` e `SKIP LOCKED`: o PostgreSQL aceita, e o mirage dá `0A000`, porque essas
-  opções só fazem sentido com travas de verdade.
+  opções só têm efeito com travas de verdade.
 
 ## Recusas que o PostgreSQL também faz
 
@@ -38,5 +51,5 @@ Conferidas contra o PostgreSQL 17 (todas com `0A000`):
 
 ## Resultado no Nimbus
 
-Os três testes de `forUpdate` (knex-stocks.repository.spec.ts) passam. Saiu da lista de falhas
-da rodada anterior.
+Os três testes de `forUpdate` (knex-stocks.repository.spec.ts) passam: eles só leem a linha dentro
+da transação, e o cenário de conflito não aparece neles.

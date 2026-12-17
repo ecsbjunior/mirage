@@ -1,0 +1,48 @@
+# Casts explícitos (`::` e CAST), com a regra do PostgreSQL: arredonda float para inteiro,
+# aceita bool e inteiro, e recusa estouro (22003) e texto inválido (22P02). Conferido contra o PG17.
+
+query I
+SELECT 1.5::int4
+----
+2
+
+query I
+SELECT 2.5::int4
+----
+3
+
+query I
+SELECT -2.5::int4
+----
+-3
+
+query I
+SELECT true::int4
+----
+1
+
+query I
+SELECT 0::boolean
+----
+f
+
+statement error 22003
+SELECT 3000000000::int4
+
+statement error 22P02
+SELECT 'abc'::uuid
+
+query I
+SELECT NULL::uuid
+----
+NULL
+
+query I
+SELECT '2026-12-15 10:00:00-03'::timestamptz
+----
+2026-12-15 13:00:00+00
+
+query I
+SELECT CAST('5' AS integer)
+----
+5
