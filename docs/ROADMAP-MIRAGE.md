@@ -73,6 +73,9 @@ Decisão do usuário (2026-12-15): todos os itens abaixo serão implementados. O
 - Subconsulta no FROM (tabela derivada), JOIN com derivada e `UNION ALL` dentro dela, com parâmetros (plano em `docs/PLANO-SUBCONSULTA-FROM.md`, corpus `39-derivada.slt`).
 - `date_part` e `date_trunc` com os campos usuais, para `timestamp` e `timestamptz` (plano em `docs/PLANO-DATE-PART.md`, corpus `37-date-part.slt`).
 - LIKE, ILIKE e coalesce (commit `071c5da`).
+- `sum` de `bigint` dá `numeric` exato (inteiro), com protocolo binário (plano em `docs/PLANO-NUMERIC.md`, corpus `40-sum-bigint.slt`).
+- `SELECT ... FOR UPDATE` e `FOR SHARE` aceitos sem travas, com as recusas do PG para agregado, `GROUP BY` e `DISTINCT` (plano em `docs/PLANO-FOR-UPDATE.md`, corpus `41-for-update.slt`).
+- `UPDATE ... FROM` com subconsulta `UNION ALL` e casts `::tipo` (plano em `docs/PLANO-UPDATE-FROM.md`, corpus `42-update-from.slt`).
 - UPDATE e DELETE, com `DEFAULT`, parâmetros, tags do protocolo e knex. C4-U ~70 ms e C4-D ~86 ms por 1000 chamadas (`bench/resultados/dml.md`).
 
 - `rowCount` de INSERT, UPDATE e DELETE vem da tag (commit `0acf527`).

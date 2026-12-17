@@ -11,8 +11,8 @@ use crate::group;
 use crate::index::{IndexKey, Probe};
 use crate::join;
 use crate::plan::{
-    Acao, AggFunc, ArithOp, CmpOp, ColumnMeta, ConflictAction, Distinct, Expr, OnConflict, OrderBy,
-    QueryResult, Select, SelectItem, Statement, for_each_expr_mut, visit_mut,
+    Acao, AggFunc, ArithOp, CmpOp, ColumnMeta, ConflictAction, Distinct, Expr, Join, JoinKind,
+    OnConflict, OrderBy, QueryResult, Select, SelectItem, Statement, for_each_expr_mut, visit_mut,
 };
 use crate::session::{SERVER_VERSION, Session, Transaction};
 use crate::types::{DataType, Value};
@@ -249,8 +249,17 @@ pub(crate) fn executar(
             table,
             assignments,
             filter,
+            from,
         } => {
-            let (n, _) = update(db, session, &table, &assignments, filter.as_ref(), false)?;
+            let (n, _) = update(
+                db,
+                session,
+                &table,
+                &assignments,
+                filter.as_ref(),
+                from.as_deref(),
+                false,
+            )?;
             Ok(command(&format!("UPDATE {n}")))
         }
         Statement::Begin | Statement::Commit | Statement::Rollback => {
@@ -356,9 +365,13 @@ pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Ve
             table,
             assignments,
             filter,
+            from,
         } => {
-            let t = db.table(table, session.search_path())?;
-            check_update(t, assignments, filter.as_ref())?;
+            // Com FROM, a checagem depende da fonte: fica para a execução.
+            if from.is_none() {
+                let t = db.table(table, session.search_path())?;
+                check_update(t, assignments, filter.as_ref())?;
+            }
             Ok(Vec::new())
         }
         Statement::Delete { table, filter } => {
@@ -743,8 +756,20 @@ fn update(
     table_name: &TableName,
     assignments: &[(String, Expr)],
     filter: Option<&Expr>,
+    from: Option<&Join>,
     retorno: bool,
 ) -> Result<(usize, Vec<Vec<Value>>)> {
+    if let Some(origem) = from {
+        return update_com_origem(
+            db,
+            session,
+            table_name,
+            assignments,
+            filter,
+            origem,
+            retorno,
+        );
+    }
     let path = session.search_path();
     let table = db.table(table_name, path)?;
 
@@ -768,7 +793,178 @@ fn update(
         col.serial_next = next;
     }
     let novas = novas?;
+    aplicar_novas(db, session, table_name, novas, retorno)
+}
 
+/// `UPDATE ... FROM`. A condição e os SET são resolvidos como num SELECT com JOIN (ver
+/// `select_de_update`). Cada linha alvo é combinada com a primeira linha da fonte que casa, e a
+/// partir daí o cálculo e as checagens são os do UPDATE simples.
+fn update_com_origem(
+    db: &mut Database,
+    session: &Session,
+    table_name: &TableName,
+    assignments: &[(String, Expr)],
+    filter: Option<&Expr>,
+    origem: &Join,
+    retorno: bool,
+) -> Result<(usize, Vec<Vec<Value>>)> {
+    let path = session.search_path();
+    let sel = select_de_update(table_name, assignments, filter, origem);
+    let (resolvida, juncao) = crate::join::resolver_consulta(&sel, db, session)?;
+    let vista = &juncao.vista;
+    let cols = vista.columns.as_slice();
+    let target = db.table(table_name, path)?;
+    let alvos = alvos_do_update(target, assignments)?;
+    let exprs: Vec<&Expr> = resolvida
+        .projection
+        .iter()
+        .map(|item| match item {
+            SelectItem::Expr { expr, .. } => expr,
+            _ => unreachable!("UPDATE ... FROM só tem atribuições na projeção"),
+        })
+        .collect();
+    for e in &exprs {
+        if !matches!(e, Expr::Default) {
+            check_expr(e, Some(vista))?;
+        }
+    }
+    let join = &resolvida.joins[0];
+    let on = join.on.as_ref();
+    if let Some(c) = on {
+        check_expr(c, Some(vista))?;
+    }
+    let fonte = db.table_to_read(&join.table, path, session.database())?;
+
+    let mut serials: Vec<Option<i64>> = target.columns.iter().map(|c| c.serial_next).collect();
+    let instante = session.instante();
+    let novas = planejar_com_origem(
+        target,
+        &fonte,
+        on,
+        cols,
+        &alvos,
+        &exprs,
+        &mut serials,
+        instante,
+    );
+    let target = db.table_mut(table_name, path)?;
+    for (col, next) in target.columns.iter_mut().zip(serials) {
+        col.serial_next = next;
+    }
+    let novas = novas?;
+    aplicar_novas(db, session, table_name, novas, retorno)
+}
+
+/// Primeira linha da fonte que casa com a condição, para cada linha alvo. Devolve as linhas novas
+/// com a posição de cada uma.
+#[allow(clippy::too_many_arguments)]
+fn planejar_com_origem(
+    target: &Table,
+    fonte: &Table,
+    on: Option<&Expr>,
+    cols: &[Column],
+    alvos: &[usize],
+    exprs: &[&Expr],
+    serials: &mut [Option<i64>],
+    instante: i64,
+) -> Result<Vec<(usize, Vec<Value>)>> {
+    let mut novas = Vec::new();
+    let mut junta: Vec<Value> = Vec::new();
+    for (p, antiga) in target.rows().iter().enumerate() {
+        let mut casou = false;
+        for dir in fonte.rows() {
+            junta.clear();
+            junta.extend_from_slice(antiga);
+            junta.extend_from_slice(dir);
+            let ok = match on {
+                None => true,
+                Some(c) => passes(&eval(c, &junta, cols)?),
+            };
+            if ok {
+                casou = true;
+                break;
+            }
+        }
+        if !casou {
+            continue;
+        }
+        let mut nova = antiga.clone();
+        for (alvo, e) in alvos.iter().zip(exprs) {
+            let col = &target.columns[*alvo];
+            let v = match e {
+                Expr::Default => column_default(col, &mut serials[*alvo], instante)?,
+                outra => eval(outra, &junta, cols)?,
+            };
+            nova[*alvo] = assign_value(col, &target.name, v)?;
+        }
+        novas.push((p, nova));
+    }
+    Ok(novas)
+}
+
+/// SELECT equivalente ao UPDATE ... FROM: a tabela alvo juntada à fonte pela condição, com cada
+/// atribuição como item da projeção. Serve para resolver nomes com a mesma regra do JOIN.
+pub(crate) fn select_de_update(
+    table_name: &TableName,
+    assignments: &[(String, Expr)],
+    filter: Option<&Expr>,
+    origem: &Join,
+) -> Select {
+    Select {
+        from: Some(table_name.clone()),
+        from_alias: None,
+        from_sub: None,
+        joins: vec![Join {
+            kind: JoinKind::Inner,
+            table: origem.table.clone(),
+            alias: origem.alias.clone(),
+            on: filter.cloned(),
+            sub: origem.sub.clone(),
+        }],
+        group_by: Vec::new(),
+        having: None,
+        distinct: None,
+        projection: assignments
+            .iter()
+            .map(|(col, e)| SelectItem::Expr {
+                expr: e.clone(),
+                alias: Some(col.clone()),
+            })
+            .collect(),
+        filter: None,
+        order_by: Vec::new(),
+        limit: None,
+        offset: None,
+    }
+}
+
+/// Posição, na tabela, de cada coluna atribuída pelo SET.
+fn alvos_do_update(table: &Table, assignments: &[(String, Expr)]) -> Result<Vec<usize>> {
+    assignments
+        .iter()
+        .map(|(nome, _)| {
+            table.column_index(nome).ok_or_else(|| {
+                Error::new(
+                    sqlstate::UNDEFINED_COLUMN,
+                    format!(
+                        "column \"{nome}\" of relation \"{}\" does not exist",
+                        table.name
+                    ),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Fase 2 do UPDATE, igual para as duas formas: confere chaves e referências, depois grava.
+fn aplicar_novas(
+    db: &mut Database,
+    session: &Session,
+    table_name: &TableName,
+    novas: Vec<(usize, Vec<Value>)>,
+    retorno: bool,
+) -> Result<(usize, Vec<Vec<Value>>)> {
+    let path = session.search_path();
     // Fase 2: a chave é conferida ao fim do comando. Uma chave nova só conflita com linha que
     // não está sendo atualizada, ou com outra linha atualizada para a mesma chave.
     let target = db.table(table_name, path)?;
@@ -905,21 +1101,11 @@ fn check_update(
     assignments: &[(String, Expr)],
     filter: Option<&Expr>,
 ) -> Result<Vec<usize>> {
-    let mut alvos = Vec::with_capacity(assignments.len());
-    for (nome, e) in assignments {
-        let alvo = table.column_index(nome).ok_or_else(|| {
-            Error::new(
-                sqlstate::UNDEFINED_COLUMN,
-                format!(
-                    "column \"{nome}\" of relation \"{}\" does not exist",
-                    table.name
-                ),
-            )
-        })?;
+    let alvos = alvos_do_update(table, assignments)?;
+    for (_, e) in assignments {
         if !matches!(e, Expr::Default) {
             check_expr(e, Some(table))?;
         }
-        alvos.push(alvo);
     }
     check_delete(table, filter)?;
     Ok(alvos)
@@ -974,8 +1160,17 @@ fn returning(
             table,
             assignments,
             filter,
+            from,
         } => {
-            let (n, l) = update(db, session, &table, &assignments, filter.as_ref(), true)?;
+            let (n, l) = update(
+                db,
+                session,
+                &table,
+                &assignments,
+                filter.as_ref(),
+                from.as_deref(),
+                true,
+            )?;
             (format!("UPDATE {n}"), l)
         }
         Statement::Delete { table, filter } => {
@@ -1453,6 +1648,10 @@ fn check_select(select: &Select, table: Option<&Table>) -> Result<()> {
 /// Tipo estático de uma expressão. `None` quando é `NULL` (compatível com qualquer tipo).
 fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
     Ok(match expr {
+        Expr::Cast { expr, ty } => {
+            check_expr(expr, table)?;
+            Some(*ty)
+        }
         Expr::Column(name) => Some(column(name, table)?.ty),
         Expr::Literal(v) => v.data_type(),
         Expr::Function(name) => match name.as_str() {
@@ -1794,6 +1993,7 @@ pub(crate) fn any_node(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
         Expr::Aggregate { arg: Some(a), .. } => any_node(a, pred),
         Expr::Like { expr, pattern, .. } => any_node(expr, pred) || any_node(pattern, pred),
         Expr::Coalesce(xs) => xs.iter().any(|x| any_node(x, pred)),
+        Expr::Cast { expr, .. } => any_node(expr, pred),
         Expr::Call { args, .. } => args.iter().any(|x| any_node(x, pred)),
         Expr::InSubquery { expr, .. } => any_node(expr, pred),
         Expr::InList { expr, list, .. } => {
@@ -2362,6 +2562,7 @@ fn default_outside_insert() -> Error {
 pub(crate) fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value> {
     Ok(match expr {
         Expr::Default => return Err(default_outside_insert()),
+        Expr::Cast { expr, ty } => eval(expr, row, cols)?.coerce_to(*ty)?,
         Expr::Like {
             expr,
             pattern,

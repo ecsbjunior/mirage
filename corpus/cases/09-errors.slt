@@ -6,8 +6,7 @@ SELEC 1;
 statement error 42P01
 UPDATE nada SET a = 1;
 
-# skip: postgres
-statement error 0A000
+statement error 42P01
 UPDATE nada SET a = 1 FROM outra;
 
 # skip: postgres

@@ -940,6 +940,7 @@ fn update_informa_a_tag_com_o_numero_de_linhas() {
         table: TableName::unqualified(nome),
         assignments: vec![("nome".into(), lit(text("z")))],
         filter: filtro,
+        from: None,
     };
     let r = execute(
         &mut db,

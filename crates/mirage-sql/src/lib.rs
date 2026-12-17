@@ -274,16 +274,41 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             })
         }
         S::Update(up) => {
-            if up.from.is_some()
-                || up.output.is_some()
+            if up.output.is_some()
                 || up.or.is_some()
                 || up.on_cluster.is_some()
                 || !up.order_by.is_empty()
                 || up.limit.is_some()
                 || up.settings.is_some()
             {
-                return unsupported("UPDATE com FROM, RETURNING, LIMIT ou ORDER BY");
+                return unsupported("UPDATE com RETURNING, LIMIT ou ORDER BY");
             }
+            let from = match &up.from {
+                None => None,
+                Some(ast::UpdateTableFromKind::AfterSet(fontes)) => {
+                    let [fonte] = fontes.as_slice() else {
+                        return unsupported("UPDATE ... FROM com mais de uma fonte");
+                    };
+                    if !fonte.joins.is_empty() {
+                        return unsupported("UPDATE ... FROM com JOIN");
+                    }
+                    let (table, alias, sub) = fonte_do_from(&fonte.relation)?;
+                    let table = table.unwrap_or_else(|| TableName {
+                        schema: None,
+                        name: alias.clone().unwrap_or_default(),
+                    });
+                    Some(Box::new(Join {
+                        kind: JoinKind::Inner,
+                        table,
+                        alias,
+                        on: None,
+                        sub,
+                    }))
+                }
+                Some(ast::UpdateTableFromKind::BeforeSet(_)) => {
+                    return unsupported("UPDATE FROM antes do SET");
+                }
+            };
             let table = single_table(&up.table)?;
             let mut assignments: Vec<(String, Expr)> = Vec::with_capacity(up.assignments.len());
             for a in &up.assignments {
@@ -304,6 +329,7 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
                     table,
                     assignments,
                     filter: up.selection.as_ref().map(expr).transpose()?,
+                    from,
                 },
                 up.returning.as_deref(),
             )
@@ -423,6 +449,20 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
 
 /// Traduz o SELECT de uma consulta. Antes, normaliza os qualificadores, sem entrar nas
 /// subconsultas (IN e FROM): elas têm escopo próprio.
+/// A projeção do SELECT chama alguma função de agregação.
+fn tem_agregado(s: &ast::Select) -> bool {
+    let mut achou = false;
+    let _ = sqlparser::ast::visit_expressions(&s.projection, |x: &ast::Expr| {
+        if let ast::Expr::Function(f) = x
+            && is_aggregate_name(f)
+        {
+            achou = true;
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
+    achou
+}
+
 fn traduzir_corpo(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Result<Select> {
     let guardadas = esconder_subconsultas(s, ordem);
     normalizar_alias(s, ordem)?;
@@ -526,13 +566,42 @@ fn derivada_do_from(f: &TableFactor) -> Result<(Consulta, String)> {
 }
 
 fn translate_query(mut q: ast::Query) -> Result<Statement> {
-    if q.with.is_some() || q.fetch.is_some() || !q.locks.is_empty() || q.for_clause.is_some() {
-        return unsupported("WITH, FETCH, locks ou FOR em SELECT");
+    if q.with.is_some() || q.fetch.is_some() || q.for_clause.is_some() {
+        return unsupported("WITH, FETCH ou FOR XML/JSON em SELECT");
+    }
+    // `FOR UPDATE` e `FOR SHARE` simples: aceitos sem travas. Dentro de transação, a
+    // concorrência é resolvida no COMMIT (40001), então nenhuma escrita se perde. Ver
+    // docs/PLANO-FOR-UPDATE.md. Com OF, NOWAIT ou SKIP LOCKED o comportamento muda: recusado.
+    if q.locks
+        .iter()
+        .any(|l| l.of.is_some() || l.nonblock.is_some())
+    {
+        return unsupported("FOR UPDATE com OF, NOWAIT ou SKIP LOCKED");
     }
     let SetExpr::Select(mut s) = *q.body else {
         return unsupported("SELECT com UNION, VALUES ou subconsulta");
     };
     let select = traduzir_corpo(&mut s, &mut q.order_by)?;
+    // Mesmas recusas do PostgreSQL para `FOR UPDATE` em consulta agregada ou com DISTINCT.
+    if !q.locks.is_empty() {
+        let motivo = if !select.group_by.is_empty() {
+            Some("GROUP BY clause")
+        } else if select.distinct.is_some() {
+            Some("DISTINCT clause")
+        } else if select.having.is_some() {
+            Some("HAVING clause")
+        } else if tem_agregado(&s) {
+            Some("aggregate functions")
+        } else {
+            None
+        };
+        if let Some(motivo) = motivo {
+            return Err(Error::new(
+                sqlstate::FEATURE_NOT_SUPPORTED,
+                format!("FOR UPDATE is not allowed with {motivo}"),
+            ));
+        }
+    }
 
     let order_by = match q.order_by {
         None => Vec::new(),
@@ -688,6 +757,27 @@ fn join_do_ast(j: &ast::Join) -> Result<Join> {
         alias,
         on,
         sub,
+    })
+}
+
+/// Tipo de destino de um cast. Só os tipos que o mirage tem.
+fn tipo_do_cast(t: &ast::DataType) -> Result<DataType> {
+    use ast::TimezoneInfo as Tz;
+    Ok(match t {
+        ast::DataType::Uuid => DataType::Uuid,
+        ast::DataType::BigInt(_) | ast::DataType::Int8(_) => DataType::Int8,
+        ast::DataType::Integer(_) | ast::DataType::Int(_) | ast::DataType::Int4(_) => {
+            DataType::Int4
+        }
+        ast::DataType::SmallInt(_) | ast::DataType::Int2(_) => DataType::Int2,
+        ast::DataType::Text => DataType::Text,
+        ast::DataType::Boolean => DataType::Bool,
+        ast::DataType::DoublePrecision | ast::DataType::Float8 => DataType::Float8,
+        ast::DataType::JSONB => DataType::Jsonb,
+        // `timestamptz` chega como `Tz`, e `timestamp with time zone` como `WithTimeZone`.
+        ast::DataType::Timestamp(None, Tz::Tz | Tz::WithTimeZone) => DataType::TimestampTz,
+        ast::DataType::Timestamp(None, Tz::None | Tz::WithoutTimeZone) => DataType::Timestamp,
+        _ => return unsupported("cast para este tipo"),
     })
 }
 
@@ -969,6 +1059,15 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             _ => Expr::Literal(literal(e)?),
         },
         E::Nested(inner) => expr(inner)?,
+        E::Cast {
+            kind: ast::CastKind::Cast | ast::CastKind::DoubleColon,
+            expr: inner,
+            data_type,
+            ..
+        } => Expr::Cast {
+            expr: Box::new(expr(inner)?),
+            ty: tipo_do_cast(data_type)?,
+        },
         E::In {
             expr: inner,
             target: ast::InTarget::Subquery(subquery),

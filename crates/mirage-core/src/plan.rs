@@ -77,6 +77,11 @@ pub enum Expr {
         list: Box<[Expr]>,
         negated: bool,
     },
+    /// `expr::tipo` ou `CAST(expr AS tipo)`. Um parâmetro dentro dele ganha o tipo pedido.
+    Cast {
+        expr: Box<Expr>,
+        ty: DataType,
+    },
 }
 
 /// `ON CONFLICT` de um INSERT.
@@ -293,6 +298,9 @@ pub enum Statement {
         /// Pares (coluna, valor), na ordem do SQL.
         assignments: Vec<(String, Expr)>,
         filter: Option<Expr>,
+        /// `UPDATE ... FROM fonte`: a fonte, com o formato de um JOIN (sem `on`; a condição é
+        /// `filter`). Antes da execução, uma fonte derivada vira uma tabela registrada.
+        from: Option<Box<Join>>,
     },
     /// `DELETE FROM t [WHERE ...]`.
     Delete {
@@ -477,6 +485,7 @@ pub(crate) fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
                 visit_mut(a, f);
             }
         }
+        Expr::Cast { expr, .. } => visit_mut(expr, f),
         Expr::And(a, b) | Expr::Or(a, b) => {
             visit_mut(a, f);
             visit_mut(b, f);

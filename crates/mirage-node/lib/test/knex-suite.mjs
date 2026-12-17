@@ -540,6 +540,56 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         .orderBy('a.id');
       assert.deepEqual(join_com_parametro.map((r) => r.id), [1, 2]);
 
+    test('updateFrom com subconsulta UNION ALL e parâmetros tipados (forma do Nimbus)', async () => {
+      await knex.schema.createTable('kuf', (t) => {
+        t.integer('id').primary();
+        t.specificType('company_id', 'uuid');
+        t.specificType('moved_at', 'timestamptz');
+        t.bigInteger('current_quantity');
+        t.timestamp('updated_at').nullable();
+      });
+      const empresa = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
+      await knex('kuf').insert([
+        { id: 1, company_id: empresa, moved_at: '2026-01-01T00:00:00Z', current_quantity: 10 },
+        { id: 2, company_id: empresa, moved_at: '2026-06-01T00:00:00Z', current_quantity: 20 },
+      ]);
+      const linhas = [
+        knex.select({
+          company: knex.raw('?::uuid', [empresa]),
+          moved: knex.raw('?::timestamptz', ['2026-03-01T00:00:00Z']),
+          quantity: knex.raw('?::bigint', [5]),
+        }),
+      ];
+      const afetadas = await knex('kuf')
+        .updateFrom(knex.unionAll(linhas).as('increment'))
+        .where('company_id', knex.ref('increment.company'))
+        .where('moved_at', '>', knex.ref('increment.moved'))
+        .update({
+          current_quantity: knex.raw('?? + ??', ['current_quantity', 'increment.quantity']),
+          updated_at: new Date(),
+        });
+      assert.equal(afetadas, 1);
+      const linhasDepois = await knex('kuf').select('id', 'current_quantity').orderBy('id');
+      assert.deepEqual(
+        linhasDepois.map((l) => [l.id, String(l.current_quantity)]),
+        [[1, '10'], [2, '25']],
+      );
+    });
+
+    test('forUpdate dentro de transação lê a linha e atualiza', async () => {
+      await knex.schema.createTable('kfu', (t) => {
+        t.integer('id').primary();
+        t.integer('qtd');
+      });
+      await knex('kfu').insert([{ id: 1, qtd: 10 }]);
+      await knex.transaction(async (trx) => {
+        const atual = await trx('kfu').where('id', 1).forUpdate().first();
+        await trx('kfu').where('id', 1).update({ qtd: atual.qtd + 5 });
+      });
+      const [{ qtd }] = await knex('kfu').select('qtd').where('id', 1);
+      assert.equal(qtd, 15);
+    });
+
     test('sum de bigint é exato e volta como texto (numeric)', async () => {
       await knex.schema.createTable('ksum8', (t) => {
         t.integer('id').primary();

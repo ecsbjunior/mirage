@@ -49,6 +49,7 @@ fn update_infere_tipos_das_colunas_alvo_e_do_where() {
         table: TableName::unqualified("p"),
         assignments: vec![("nome".into(), param(1)), ("nota".into(), param(2))],
         filter: Some(id_igual(3)),
+        from: None,
     };
     let p = prepare(&db, &s, stmt, &[]).unwrap();
     assert_eq!(
@@ -79,6 +80,7 @@ fn update_com_bind_coage_o_valor_para_o_tipo_da_coluna() {
         table: TableName::unqualified("p"),
         assignments: vec![("nome".into(), param(1)), ("nota".into(), param(2))],
         filter: Some(id_igual(3)),
+        from: None,
     };
     let p = prepare(&db, &s, stmt, &[]).unwrap();
     // `nota` é float8: o inteiro 1 vira 1.0.
@@ -146,6 +148,7 @@ fn describe_checa_update_estaticamente() {
         table: TableName::unqualified("p"),
         assignments: vec![("nada".into(), param(1))],
         filter: None,
+        from: None,
     };
     let err = mirage_core::describe(&db, &s, &stmt).unwrap_err();
     assert_eq!(err.code(), "42703");

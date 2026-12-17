@@ -171,6 +171,22 @@ pub(crate) fn materializar_stmt(
 ) -> Result<()> {
     match stmt {
         Statement::Select(s) => materializar_select(s, db, session),
+        Statement::Update { from, .. } => {
+            if let Some(origem) = from
+                && let Some(c) = origem.sub.take()
+            {
+                origem.table = materializar_consulta(&c, db, session)?;
+            }
+            let mut erro = None;
+            for_each_expr_mut(stmt, &mut |top| {
+                if erro.is_none()
+                    && let Err(e) = materializar_expr(top, db, session)
+                {
+                    erro = Some(e);
+                }
+            });
+            erro.map_or(Ok(()), Err)
+        }
         outro => {
             let mut erro = None;
             for_each_expr_mut(outro, &mut |top| {

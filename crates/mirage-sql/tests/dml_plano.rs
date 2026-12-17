@@ -39,6 +39,7 @@ fn update_com_default_e_where_de_parametro() {
                 left: Box::new(Expr::Column("id".into())),
                 right: Box::new(Expr::Param(1)),
             }),
+            from: None,
         }
     );
 }
@@ -72,7 +73,7 @@ fn delete_sem_where_apaga_tudo_no_plano() {
 #[test]
 fn recusas_viram_0a000() {
     for sql in [
-        "UPDATE t SET a = 1 FROM u",
+        "UPDATE t SET a = 1 RETURNING a LIMIT 1",
         "UPDATE t x SET a = 1",
         "UPDATE t SET (a, b) = (1, 2)",
         "DELETE FROM t USING u",

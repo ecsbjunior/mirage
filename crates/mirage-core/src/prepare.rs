@@ -85,14 +85,36 @@ pub fn prepare(
             table: name,
             assignments,
             filter,
+            from,
         } => {
             let table = db.table(name, path)?;
             for (col, e) in assignments {
                 let ty = table.column_index(col).map(|i| table.columns[i].ty);
                 inf.walk(e, Some(table), ty);
             }
-            if let Some(f) = filter {
-                inf.walk(f, Some(table), Some(DataType::Bool));
+            match from {
+                None => {
+                    if let Some(f) = filter {
+                        inf.walk(f, Some(table), Some(DataType::Bool));
+                    }
+                }
+                Some(origem) => {
+                    // Com FROM, a condição e a fonte andam como num SELECT com JOIN: o SELECT
+                    // sintético traz a mesma forma estática das derivadas.
+                    let sel = crate::exec::select_de_update(name, &[], filter.as_ref(), origem);
+                    let sel_stmt = Statement::Select(Box::new(sel));
+                    let est = derivada::estatica(&sel_stmt, db, session)?;
+                    let forma = est.as_ref().map_or(&sel_stmt, |e| &e.stmt);
+                    let vazio = BTreeMap::new();
+                    let tabs = est.as_ref().map_or(&vazio, |e| &e.tabelas);
+                    let busca_fonte = |n: &TableName| derivada::busca(db, tabs, session, n);
+                    if let Statement::Select(s) = forma {
+                        inferir_select(&mut inf, s, &busca_fonte, session)?;
+                    }
+                    if let Some(e) = &est {
+                        inf.subs.extend(e.extras.iter().cloned());
+                    }
+                }
             }
         }
         Statement::Delete {
@@ -184,6 +206,12 @@ pub(crate) fn compatible(a: DataType, b: DataType) -> bool {
 fn substitute_stmt(stmt: &mut Statement, values: &[Value]) {
     match stmt {
         Statement::Select(s) => substitute_select(s, values),
+        Statement::Update { from, .. } => {
+            if let Some(c) = from.as_mut().and_then(|o| o.sub.as_mut()) {
+                substitute_consulta(c, values);
+            }
+            for_each_expr_mut(stmt, &mut |e| substitute(e, values));
+        }
         outro => for_each_expr_mut(outro, &mut |e| substitute(e, values)),
     }
 }
@@ -320,6 +348,7 @@ impl Inference {
                 self.walk(expr, table, None);
                 self.subs.push((**select).clone());
             }
+            Expr::Cast { expr, ty } => self.walk(expr, table, Some(*ty)),
             Expr::InList { expr, list, .. } => {
                 let tipo = static_type(expr, table);
                 self.walk(expr, table, None);
@@ -347,6 +376,7 @@ pub(crate) fn static_type(e: &Expr, table: Option<&Table>) -> Option<DataType> {
     match e {
         Expr::Column(name) => table.and_then(|t| t.column_index(name).map(|i| t.columns[i].ty)),
         Expr::Literal(v) => v.data_type(),
+        Expr::Cast { ty, .. } => Some(*ty),
         Expr::Arith { left, right, .. } => {
             let (l, r) = (static_type(left, table)?, static_type(right, table)?);
             Some(crate::exec::arith_type(l, r))
@@ -380,6 +410,7 @@ fn substitute(e: &mut Expr, values: &[Value]) {
             let v = values[*n - 1].clone();
             *e = Expr::Literal(v);
         }
+        Expr::Cast { expr, .. } => substitute(expr, values),
         Expr::Column(_) | Expr::Literal(_) | Expr::Function(_) | Expr::Default => {}
         Expr::Not(x) | Expr::IsNull { expr: x, .. } => substitute(x, values),
         Expr::Aggregate { arg, .. } => {

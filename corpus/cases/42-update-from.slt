@@ -1,0 +1,59 @@
+# UPDATE ... FROM com subconsulta (UNION ALL) e com tabela, como o Nimbus faz para somar em lote.
+# Cada linha alvo casa com a primeira linha da fonte que satisfaz a condição. Conferido contra o
+# PostgreSQL 17, com a fonte sem linhas repetidas para uma mesma linha alvo.
+# limpar: uf1
+
+statement ok
+CREATE TABLE uf1 (id int4 PRIMARY KEY, empresa uuid, qtd int8, movido timestamptz, atual int8);
+
+statement ok
+INSERT INTO uf1 VALUES
+  (1, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 10, '2026-01-01 00:00:00+00', 0),
+  (2, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 20, '2026-06-01 00:00:00+00', 0),
+  (3, 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 30, '2026-01-01 00:00:00+00', 0);
+
+statement ok
+UPDATE uf1 SET qtd = uf1.qtd + increment.quantidade, atual = 1
+FROM (
+  SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid AS empresa,
+         '2026-03-01 00:00:00+00'::timestamptz AS movido,
+         5::bigint AS quantidade
+  UNION ALL
+  SELECT 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid,
+         '2026-03-01 00:00:00+00'::timestamptz,
+         7::bigint
+) AS increment
+WHERE uf1.empresa = increment.empresa AND uf1.movido < increment.movido;
+
+query I
+SELECT qtd FROM uf1 ORDER BY id
+----
+15
+20
+37
+
+query I
+SELECT count(*) FROM uf1 WHERE atual = 1
+----
+2
+
+# Sem condição, a primeira linha da fonte vale para todas as linhas alvo.
+statement ok
+UPDATE uf1 SET atual = 9 FROM (SELECT 1 AS x) AS f;
+
+query I
+SELECT count(*) FROM uf1 WHERE atual = 9
+----
+3
+
+# Tabela na fonte, com a condição usando o alias.
+statement ok
+UPDATE uf1 SET qtd = 0 FROM uf1 AS outra WHERE outra.id = 3 AND uf1.id = 3;
+
+query I
+SELECT qtd FROM uf1 WHERE id = 3
+----
+0
+
+statement error 42703
+UPDATE uf1 SET qtd = 0 FROM (SELECT 1 AS x) AS f WHERE f.nao_existe = 1

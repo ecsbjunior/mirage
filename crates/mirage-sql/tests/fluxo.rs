@@ -82,7 +82,7 @@ fn comando_nao_suportado_gera_0a000() {
     let mut db = Database::new();
     let mut s = Session::new();
     assert_eq!(
-        err_code(&mut db, &mut s, "UPDATE usuarios SET id = 1 FROM outra"),
+        err_code(&mut db, &mut s, "DELETE FROM usuarios USING outra"),
         "0A000"
     );
     assert_eq!(

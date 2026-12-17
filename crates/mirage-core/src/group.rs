@@ -151,6 +151,10 @@ fn substituir(e: &Expr, ctx: &Ctx, grupo: &Grupo) -> Result<Expr> {
     }
     let r = |x: &Expr| substituir(x, ctx, grupo);
     Ok(match e {
+        Expr::Cast { expr, ty } => Expr::Cast {
+            expr: Box::new(r(expr)?),
+            ty: *ty,
+        },
         Expr::Aggregate { func, arg } => {
             Expr::Literal(aggregate(*func, arg.as_deref(), &grupo.linhas, ctx.cols)?)
         }
@@ -231,6 +235,7 @@ fn verificar_agrupamento(e: &Expr, chaves: &[Expr], dep: &[String]) -> Result<()
     }
     let v = |x: &Expr| verificar_agrupamento(x, chaves, dep);
     match e {
+        Expr::Cast { expr, .. } => v(expr),
         Expr::Column(c) if dep.contains(c) => Ok(()),
         Expr::Column(c) => Err(coluna_fora_do_grupo(c)),
         Expr::Aggregate { arg: Some(a), .. }

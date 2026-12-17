@@ -1,0 +1,55 @@
+# SELECT ... FOR UPDATE e FOR SHARE sem travas, dentro e fora de transação, e as recusas que o
+# PostgreSQL faz (agregado, GROUP BY, DISTINCT). Conferido contra o PostgreSQL 17.
+# transacao-propria
+# limpar: fu1
+
+statement ok
+CREATE TABLE fu1 (id int4 PRIMARY KEY, v int4);
+
+statement ok
+INSERT INTO fu1 VALUES (1, 10), (2, 20), (3, 30);
+
+query I
+SELECT id FROM fu1 WHERE id = 1 FOR UPDATE
+----
+1
+
+query I
+SELECT id FROM fu1 ORDER BY id FOR SHARE
+----
+1
+2
+3
+
+statement ok
+BEGIN
+
+query I
+SELECT v FROM fu1 WHERE id = 2 FOR UPDATE
+----
+20
+
+statement ok
+UPDATE fu1 SET v = v + 1 WHERE id = 2
+
+statement ok
+COMMIT
+
+query I
+SELECT v FROM fu1 WHERE id = 2
+----
+21
+
+statement error 0A000
+SELECT count(*) FROM fu1 FOR UPDATE
+
+statement error 0A000
+SELECT v FROM fu1 GROUP BY v FOR UPDATE
+
+statement error 0A000
+SELECT DISTINCT v FROM fu1 FOR UPDATE
+
+# O PostgreSQL aceita NOWAIT, SKIP LOCKED e OF. O mirage recusa: essas opções mudam a espera.
+# skip: postgres
+statement error 0A000
+SELECT id FROM fu1 FOR UPDATE NOWAIT
