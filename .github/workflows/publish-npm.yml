@@ -3,6 +3,7 @@
 # Pré-requisito único: no npm, em Settings do pacote > Trusted Publisher, configure
 #   Owner: ecsbjunior | Repository: mirage | Workflow: publish-npm.yml
 # A primeira publicação do pacote é manual (o npm só aceita publicador confiável em pacote existente).
+# Sem --provenance: o npm só aceita procedência de repositórios públicos.
 
 name: PUBLISH NPM
 
@@ -16,21 +17,21 @@ permissions:
   contents: read
 
 jobs:
-  publicar:
+  publish:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: crates/mirage-node
     permissions:
       contents: read
-      id-token: write   # OIDC para a publicação confiável e para a procedência (provenance)
+      id-token: write   # OIDC para a publicação confiável
     steps:
       - uses: actions/checkout@v4
 
-      - name: Toolchain Rust
+      - name: Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache do Cargo
+      - name: Cargo cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
@@ -41,27 +42,27 @@ jobs:
           cache: npm
           cache-dependency-path: crates/mirage-node/package-lock.json
 
-      - name: Instalar dependências
+      - name: Install dependencies
         run: npm ci
 
-      - name: Conferir que a tag bate com a versão do pacote
+      - name: Check that the tag matches the package version
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           versao=$(node -p "require('./package.json').version")
           tag="${GITHUB_REF_NAME#v}"
           if [ "$versao" != "$tag" ]; then
-            echo "A tag $GITHUB_REF_NAME não bate com a versão $versao do package.json"
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $versao"
             exit 1
           fi
 
-      - name: Build de release e testes
+      - name: Release build and tests
         run: |
           npm run build
           npm test
           npm run test:wire
 
-      - name: npm com suporte a publicação confiável
+      - name: Upgrade npm for trusted publishing
         run: npm install -g npm@^11.5.1
 
-      - name: Publicar
-        run: npm publish --provenance --access public
+      - name: Publish
+        run: npm publish --access public
