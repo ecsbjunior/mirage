@@ -58,6 +58,11 @@ pub enum Expr {
         func: AggFunc,
         arg: Option<Box<Expr>>,
     },
+    /// Chamada de função escalar com argumentos (`date_part`, `date_trunc`). `name` é minúsculo.
+    Call {
+        name: Box<str>,
+        args: Box<[Expr]>,
+    },
 }
 
 /// `ON CONFLICT` de um INSERT.
@@ -239,7 +244,7 @@ pub enum Statement {
         unique: bool,
         if_not_exists: bool,
         /// `WHERE` do índice parcial: só as linhas que satisfazem entram no índice.
-        predicate: Option<Expr>,
+        predicate: Option<Box<Expr>>,
     },
     /// `DROP INDEX [IF EXISTS] a, b`.
     DropIndex {
@@ -255,7 +260,7 @@ pub enum Statement {
         /// `ON CONFLICT`, se houver.
         on_conflict: Option<OnConflict>,
     },
-    Select(Select),
+    Select(Box<Select>),
     /// `UPDATE t SET c = expr [, ...] [WHERE ...]`. Os valores de SET são avaliados sobre a linha antiga.
     Update {
         table: TableName,
@@ -424,6 +429,11 @@ pub(crate) fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         }
         Expr::Coalesce(args) => {
             for a in args {
+                visit_mut(a, f);
+            }
+        }
+        Expr::Call { args, .. } => {
+            for a in args.iter_mut() {
                 visit_mut(a, f);
             }
         }

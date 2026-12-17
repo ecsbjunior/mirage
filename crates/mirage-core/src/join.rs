@@ -140,9 +140,9 @@ pub(crate) fn resolver_stmt(
     session: &Session,
 ) -> Result<Statement> {
     match stmt {
-        Statement::Select(s) if !s.joins.is_empty() => {
-            Ok(Statement::Select(resolver_consulta(&s, db, session)?.0))
-        }
+        Statement::Select(s) if !s.joins.is_empty() => Ok(Statement::Select(Box::new(
+            resolver_consulta(&s, db, session)?.0,
+        ))),
         outro => Ok(outro),
     }
 }

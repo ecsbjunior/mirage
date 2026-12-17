@@ -43,7 +43,7 @@ pub fn prepare(
             // Com JOIN, a inferência anda sobre a consulta resolvida (nomes `alias.coluna`).
             let resolvida;
             let (s, vista) = if original.joins.is_empty() {
-                (original, None)
+                (original.as_ref(), None)
             } else {
                 let (r, juncao) = crate::join::resolver_consulta(original, db, session)?;
                 resolvida = r;
@@ -258,6 +258,12 @@ impl Inference {
                     self.walk(a, table, None);
                 }
             }
+            // O primeiro argumento de `date_part` e `date_trunc` é a unidade, um texto.
+            Expr::Call { args, .. } => {
+                for (i, a) in args.iter().enumerate() {
+                    self.walk(a, table, (i == 0).then_some(DataType::Text));
+                }
+            }
         }
     }
 }
@@ -271,6 +277,11 @@ pub(crate) fn static_type(e: &Expr, table: Option<&Table>) -> Option<DataType> {
             let (l, r) = (static_type(left, table)?, static_type(right, table)?);
             Some(crate::exec::arith_type(l, r))
         }
+        Expr::Call { name, args } => match (&**name, args.get(1)) {
+            ("date_part", _) => Some(DataType::Float8),
+            ("date_trunc", Some(a)) => static_type(a, table),
+            _ => None,
+        },
         // Mesmo tipo de resultado que `check_aggregate` dá: `count` é bigint, `sum` de int4 é
         // bigint, e `max`/`min` mantêm o tipo do argumento.
         Expr::Aggregate { func, arg } => match (func, arg) {
@@ -307,6 +318,11 @@ fn substitute(e: &mut Expr, values: &[Value]) {
         }
         Expr::Coalesce(args) => {
             for a in args {
+                substitute(a, values);
+            }
+        }
+        Expr::Call { args, .. } => {
+            for a in args.iter_mut() {
                 substitute(a, values);
             }
         }

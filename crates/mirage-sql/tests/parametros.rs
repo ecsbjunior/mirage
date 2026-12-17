@@ -5,7 +5,7 @@ use mirage_sql::{execute, parse};
 
 fn only_select(sql: &str) -> mirage_core::Select {
     match parse(sql).unwrap().pop().unwrap() {
-        Statement::Select(s) => s,
+        Statement::Select(s) => *s,
         other => panic!("esperava SELECT, veio {other:?}"),
     }
 }

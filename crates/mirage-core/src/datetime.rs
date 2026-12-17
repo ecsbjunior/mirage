@@ -165,6 +165,50 @@ pub fn formatar(us: i64, com_fuso: bool) -> String {
     texto
 }
 
+/// Campo de `date_part` (`year`, `hour`, `epoch` ...) de um instante. `None` se a unidade não
+/// existe. Os campos seguem o Postgres: `dow` tem domingo como 0, e `second` tem a fração.
+pub fn parte(campo: &str, us: i64) -> Option<f64> {
+    let dias = us.div_euclid(DIA_US);
+    let resto = us.rem_euclid(DIA_US);
+    let (ano, mes, dia) = data_de_dias(dias);
+    Some(match campo {
+        "year" => ano as f64,
+        "month" => mes as f64,
+        "day" => dia as f64,
+        "hour" => (resto / 3_600_000_000) as f64,
+        "minute" => ((resto / 60_000_000) % 60) as f64,
+        "second" => (resto % 60_000_000) as f64 / 1e6,
+        "quarter" => ((mes - 1) / 3 + 1) as f64,
+        "dow" => (dias + 4).rem_euclid(7) as f64,
+        "doy" => (dias - dias_de_data(ano, 1, 1) + 1) as f64,
+        "epoch" => us as f64 / 1e6,
+        _ => return None,
+    })
+}
+
+/// Trunca um instante até a unidade (`hour`, `week`, `month` ...). `week` começa na segunda, como
+/// no Postgres. `None` se a unidade não existe.
+pub fn truncar(campo: &str, us: i64) -> Option<i64> {
+    let dias = us.div_euclid(DIA_US);
+    let (ano, mes, _) = data_de_dias(dias);
+    Some(match campo {
+        "microseconds" => us,
+        "milliseconds" => us - us.rem_euclid(1_000),
+        "second" => us - us.rem_euclid(1_000_000),
+        "minute" => us - us.rem_euclid(60_000_000),
+        "hour" => us - us.rem_euclid(3_600_000_000),
+        "day" => dias * DIA_US,
+        "week" => {
+            let segundas_desde_domingo = ((dias + 4).rem_euclid(7) + 6) % 7;
+            (dias - segundas_desde_domingo) * DIA_US
+        }
+        "month" => dias_de_data(ano, mes, 1) * DIA_US,
+        "quarter" => dias_de_data(ano, (mes - 1) / 3 * 3 + 1, 1) * DIA_US,
+        "year" => dias_de_data(ano, 1, 1) * DIA_US,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

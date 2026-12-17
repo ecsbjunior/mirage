@@ -12,6 +12,7 @@ pub mod sqlstate {
     pub const INVALID_SCHEMA_NAME: &str = "3F000";
     pub const DEPENDENT_OBJECTS_STILL_EXIST: &str = "2BP01";
     pub const UNDEFINED_FUNCTION: &str = "42883";
+    pub const INVALID_PARAMETER_VALUE: &str = "22023";
     pub const UNDEFINED_TABLE: &str = "42P01";
     pub const UNDEFINED_OBJECT: &str = "42704";
     pub const UNDEFINED_COLUMN: &str = "42703";

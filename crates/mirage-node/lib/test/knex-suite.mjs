@@ -452,5 +452,24 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         .orderBy('cat');
       assert.deepEqual(comParametro.map((r) => [r.cat, Number(r.total)]), [['a', 30]]);
     });
+
+    test('date_part em group by pelo knex', async () => {
+      await knex.schema.createTable('kd', (t) => {
+        t.integer('id').primary();
+        t.timestamp('at');
+      });
+      await knex('kd').insert([
+        { id: 1, at: new Date('2026-12-15T13:45:00Z') },
+        { id: 2, at: new Date('2026-12-15T13:10:00Z') },
+        { id: 3, at: new Date('2026-12-16T09:00:00Z') },
+      ]);
+      const porHora = await knex.raw(
+        "select date_part('hour', at) as h, count(*) as n from kd group by date_part('hour', at) order by date_part('hour', at)",
+      );
+      assert.deepEqual(
+        porHora.rows.map((r) => [Number(r.h), Number(r.n)]),
+        [[9, 1], [13, 2]],
+      );
+    });
   });
 }

@@ -189,6 +189,14 @@ fn substituir(e: &Expr, ctx: &Ctx, grupo: &Grupo) -> Result<Expr> {
             insensitive: *insensitive,
         },
         Expr::Coalesce(xs) => Expr::Coalesce(xs.iter().map(&r).collect::<Result<Vec<_>>>()?),
+        Expr::Call { name, args } => Expr::Call {
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(&r)
+                .collect::<Result<Vec<_>>>()?
+                .into_boxed_slice(),
+        },
         Expr::Arith { op, left, right } => Expr::Arith {
             op: *op,
             left: Box::new(r(left)?),
@@ -233,6 +241,7 @@ fn verificar_agrupamento(e: &Expr, chaves: &[Expr], dep: &[String]) -> Result<()
             v(pattern)
         }
         Expr::Coalesce(xs) => xs.iter().try_for_each(v),
+        Expr::Call { args, .. } => args.iter().try_for_each(v),
     }
 }
 

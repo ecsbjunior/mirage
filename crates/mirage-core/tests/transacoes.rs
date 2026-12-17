@@ -48,19 +48,22 @@ fn ids(db: &mut Database, s: &mut Session) -> Result<Vec<i32>, &'static str> {
     let r = execute(
         db,
         s,
-        Statement::Select(Select {
-            from_alias: None,
-            joins: Vec::new(),
-            group_by: Vec::new(),
-            having: None,
-            distinct: None,
-            from: Some(TableName::unqualified("t")),
-            projection: vec![SelectItem::Wildcard],
-            filter: None,
-            order_by: vec![],
-            limit: None,
-            offset: None,
-        }),
+        Statement::Select(
+            Select {
+                from_alias: None,
+                joins: Vec::new(),
+                group_by: Vec::new(),
+                having: None,
+                distinct: None,
+                from: Some(TableName::unqualified("t")),
+                projection: vec![SelectItem::Wildcard],
+                filter: None,
+                order_by: vec![],
+                limit: None,
+                offset: None,
+            }
+            .into(),
+        ),
     )
     .map_err(|e| e.code())?;
     Ok(r.rows

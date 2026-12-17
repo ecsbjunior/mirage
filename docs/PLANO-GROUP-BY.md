@@ -76,6 +76,7 @@ Fora (ficam para depois):
 
 - Antes da etapa (`db11`): 1658 passando, 60 falhando.
 - Depois do commit `714c80a` (`db12`): 1659 passando, 59 falhando. Nenhuma mensagem de GROUP BY restante.
+- Depois de `ec9fbfc` (`db13`): 1662 passando, 56 falhando, sem falha nova.
 - Dos 16 testes que falhavam por GROUP BY: 14 continuam falhando, todos com `0A000` de recursos de outras etapas (7 `sum(bigint)` precisando de numeric, 4 `DATE_PART`, 3 subconsulta). 2 passaram.
 - Duas falhas novas em `knex-nf-merchants` (delete e update, `duplicate key`): passam sozinhas (17/17, duas vezes). Atribuídas a dados compartilhados na suíte completa, como a instabilidade de `shopping-entries`. Não é regressão do GROUP BY.
 

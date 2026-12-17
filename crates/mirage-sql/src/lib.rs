@@ -263,7 +263,7 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
             {
                 return unsupported("CREATE INDEX com método, INCLUDE ou opções avançadas");
             }
-            let predicate = predicate.as_ref().map(expr).transpose()?;
+            let predicate = predicate.as_ref().map(expr).transpose()?.map(Box::new);
             Ok(Statement::CreateIndex {
                 name: name.as_ref().map(single_name).transpose()?,
                 table: table_name(&tabela)?,
@@ -470,12 +470,15 @@ fn translate_query(mut q: ast::Query) -> Result<Statement> {
         }
     };
 
-    Ok(Statement::Select(Select {
-        order_by,
-        limit,
-        offset,
-        ..select
-    }))
+    Ok(Statement::Select(
+        Select {
+            order_by,
+            limit,
+            offset,
+            ..select
+        }
+        .into(),
+    ))
 }
 
 /// Itens de projeção de SELECT ou de RETURNING.
@@ -722,6 +725,7 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             pattern,
             escape_char,
         } => like_expr(value, pattern, *negated, *any, escape_char.is_some(), true)?,
+        E::Function(f) if is_named(f, "date_part") || is_named(f, "date_trunc") => call_expr(f)?,
         // Funções de sistema sem argumentos, como `version()`. A sessão as resolve.
         E::Function(f) => {
             match &f.args {
@@ -1275,6 +1279,32 @@ fn like_expr(
 }
 
 /// `coalesce(a, b, ...)`: só argumentos posicionais, sem DISTINCT, FILTER ou OVER.
+/// Chamada de função escalar com argumentos posicionais, como `date_part('hour', col)`.
+fn call_expr(f: &ast::Function) -> Result<Expr> {
+    use ast::{FunctionArg, FunctionArgExpr, FunctionArguments};
+    if f.filter.is_some() || f.over.is_some() {
+        return unsupported("FILTER ou OVER em função");
+    }
+    let FunctionArguments::List(list) = &f.args else {
+        return unsupported("função com argumentos");
+    };
+    if list.duplicate_treatment.is_some() || !list.clauses.is_empty() {
+        return unsupported("DISTINCT ou cláusulas em função");
+    }
+    let args = list
+        .args
+        .iter()
+        .map(|a| match a {
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => expr(e),
+            _ => unsupported("argumento nomeado em função"),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Expr::Call {
+        name: single_name(&f.name)?.into_boxed_str(),
+        args: args.into_boxed_slice(),
+    })
+}
+
 fn coalesce_call(f: &ast::Function) -> Result<Expr> {
     use ast::{FunctionArg, FunctionArgExpr, FunctionArguments};
     if f.filter.is_some() || f.over.is_some() {

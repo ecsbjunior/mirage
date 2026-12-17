@@ -105,7 +105,7 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | `ON CONFLICT ON CONSTRAINT`, `WHERE` no alvo ou no `DO UPDATE` | `0A000` | `ON CONFLICT (colunas)` com `DO NOTHING` ou `DO UPDATE SET` funciona, e o alvo precisa casar com uma chave única |
 | Chave estrangeira com `ON UPDATE` diferente de `NO ACTION`, `ON DELETE SET DEFAULT`, `DEFERRABLE` ou `MATCH FULL` | `0A000` | `ON DELETE` aceita `NO ACTION`, `RESTRICT`, `CASCADE` e `SET NULL`. Sem deferrable: a conferência é imediata, não ao fim da transação |
 | `information_schema` | `42P01` | Só `information_schema.tables` e `information_schema.columns`, somente leitura (o que o `hasTable` e o `hasColumn` do knex consultam) |
-| Funções de data (`extract`, `date_trunc`, somas com intervalo) | `42883` ou `0A000` | Só `now()` e `CURRENT_TIMESTAMP` |
+| Funções de data (`extract`, somas com intervalo, `week` em `date_part`) | `42883` ou `0A000` | `now()`, `CURRENT_TIMESTAMP`, `date_part(campo, data)` e `date_trunc(campo, data)` com os campos usuais |
 | `GROUP BY` com expressões, `HAVING`, `DISTINCT` e `DISTINCT ON` | `0A000` para `ROLLUP`, `CUBE`, `GROUPING SETS`, `GROUP BY ALL`, `GROUP BY` por posição ou por alias | Colunas fora de agregado e fora do `GROUP BY` dão `42803`. Com `GROUP BY` da chave primária, as outras colunas da tabela valem (como no Postgres). Dentro de JOIN, a dependência pela chave não vale ainda |
 | `JOIN ... ON` (INNER, LEFT) e `CROSS JOIN` | `0A000` para `USING`, `NATURAL`, `RIGHT`, `FULL`, FROM com vírgula e JOIN com subquery | Aceito com colunas qualificadas (`alias.coluna`) e `alias.*`. Erros de nome: `42702`, `42P01`, `42703`, `42712` |
 | `CREATE INDEX` não único | — | Catalogado, mas não acelera consultas ainda. `UNIQUE` é imposto |

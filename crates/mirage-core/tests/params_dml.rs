@@ -89,19 +89,22 @@ fn update_com_bind_coage_o_valor_para_o_tipo_da_coluna() {
     .unwrap();
     let r = execute(&mut db, &mut s, bound).unwrap();
     assert_eq!(r.command_tag, "UPDATE 1");
-    let sel = Statement::Select(mirage_core::Select {
-        from_alias: None,
-        joins: Vec::new(),
-        group_by: Vec::new(),
-        having: None,
-        distinct: None,
-        from: Some(TableName::unqualified("p")),
-        projection: vec![mirage_core::SelectItem::Wildcard],
-        filter: None,
-        order_by: vec![],
-        limit: None,
-        offset: None,
-    });
+    let sel = Statement::Select(
+        mirage_core::Select {
+            from_alias: None,
+            joins: Vec::new(),
+            group_by: Vec::new(),
+            having: None,
+            distinct: None,
+            from: Some(TableName::unqualified("p")),
+            projection: vec![mirage_core::SelectItem::Wildcard],
+            filter: None,
+            order_by: vec![],
+            limit: None,
+            offset: None,
+        }
+        .into(),
+    );
     let rows = execute(&mut db, &mut s, sel).unwrap().rows;
     assert_eq!(
         rows,

@@ -1,0 +1,75 @@
+# date_part e date_trunc, com GROUP BY por hora. Conferido contra o PostgreSQL 17.
+# limpar: dp
+
+statement ok
+CREATE TABLE dp (id int4 PRIMARY KEY, ts timestamp, tz timestamptz, v int4);
+
+statement ok
+INSERT INTO dp VALUES
+  (1, '2026-12-15 13:45:30.5', '2026-12-15 13:45:30.5+00', 10),
+  (2, '2026-12-13 13:10:00', '2026-12-13 13:10:00+00', 20),
+  (3, '2026-12-16 09:00:00', '2026-12-16 09:00:00+00', 5),
+  (4, NULL, NULL, 7);
+
+query RRRR
+SELECT date_part('hour', ts) AS h, date_part('minute', ts) AS mi, date_part('second', ts) AS s, date_part('year', ts) AS y FROM dp WHERE id = 1
+----
+13	45	30.5	2026
+
+query RRR
+SELECT date_part('dow', ts) AS dow, date_part('doy', ts) AS doy, date_part('quarter', tz) AS q FROM dp WHERE id = 2
+----
+0	347	4
+
+query T
+SELECT date_trunc('hour', ts) FROM dp WHERE id = 1
+----
+2026-12-15 13:00:00
+
+query T
+SELECT date_trunc('week', ts) FROM dp WHERE id = 3
+----
+2026-12-14 00:00:00
+
+query T
+SELECT date_trunc('quarter', ts) FROM dp WHERE id = 1
+----
+2026-10-01 00:00:00
+
+query T
+SELECT date_trunc('day', tz) FROM dp WHERE id = 1
+----
+2026-12-15 00:00:00+00
+
+query II
+SELECT date_part('hour', ts) AS h, count(*) FROM dp WHERE ts IS NOT NULL GROUP BY date_part('hour', ts) ORDER BY date_part('hour', ts)
+----
+9	1
+13	2
+
+query RI
+SELECT date_part('hour', ts) AS h, sum(v) AS total FROM dp GROUP BY date_part('hour', ts) ORDER BY date_part('hour', ts)
+----
+9	5
+13	30
+NULL	7
+
+query T
+SELECT date_part('hour', ts) FROM dp WHERE id = 4
+----
+NULL
+
+statement error 22023
+SELECT date_part('foo', ts) FROM dp
+
+statement error 22023
+SELECT date_trunc('foo', tz) FROM dp
+
+statement error 42883
+SELECT date_part('hour') FROM dp
+
+statement error 42883
+SELECT date_part('hour', v) FROM dp
+
+statement error 42803
+SELECT date_part('hour', ts), v FROM dp GROUP BY date_part('hour', ts)

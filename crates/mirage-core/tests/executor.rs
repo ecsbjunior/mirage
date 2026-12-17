@@ -99,32 +99,35 @@ fn fluxo_do_criterio_de_testavel() {
     let filtrado = execute(
         &mut db,
         &mut s,
-        Statement::Select(Select {
-            from_alias: None,
-            joins: Vec::new(),
-            group_by: Vec::new(),
-            having: None,
-            distinct: None,
-            from: Some(TableName::unqualified("usuarios")),
-            projection: vec![
-                SelectItem::Expr {
-                    expr: Expr::Column("id".into()),
-                    alias: None,
-                },
-                SelectItem::Expr {
-                    expr: Expr::Column("nome".into()),
-                    alias: None,
-                },
-            ],
-            filter: Some(Expr::Compare {
-                op: CmpOp::Eq,
-                left: Box::new(Expr::Column("ativo".into())),
-                right: Box::new(Expr::Literal(Value::Bool(true))),
-            }),
-            order_by: vec![],
-            limit: None,
-            offset: None,
-        }),
+        Statement::Select(
+            Select {
+                from_alias: None,
+                joins: Vec::new(),
+                group_by: Vec::new(),
+                having: None,
+                distinct: None,
+                from: Some(TableName::unqualified("usuarios")),
+                projection: vec![
+                    SelectItem::Expr {
+                        expr: Expr::Column("id".into()),
+                        alias: None,
+                    },
+                    SelectItem::Expr {
+                        expr: Expr::Column("nome".into()),
+                        alias: None,
+                    },
+                ],
+                filter: Some(Expr::Compare {
+                    op: CmpOp::Eq,
+                    left: Box::new(Expr::Column("ativo".into())),
+                    right: Box::new(Expr::Literal(Value::Bool(true))),
+                }),
+                order_by: vec![],
+                limit: None,
+                offset: None,
+            }
+            .into(),
+        ),
     )
     .unwrap();
     assert_eq!(filtrado.rows, vec![vec![Value::Int4(1), text("Ana")]]);
@@ -133,7 +136,7 @@ fn fluxo_do_criterio_de_testavel() {
     let todas = execute(
         &mut db,
         &mut s,
-        Statement::Select(select_all(TableName::qualified("teste_1", "usuarios"))),
+        Statement::Select(select_all(TableName::qualified("teste_1", "usuarios")).into()),
     )
     .unwrap();
     assert_eq!(todas.rows.len(), 2);
@@ -149,7 +152,7 @@ fn fluxo_do_criterio_de_testavel() {
     let err = execute(
         &mut db,
         &mut s,
-        Statement::Select(select_all(TableName::unqualified("usuarios"))),
+        Statement::Select(select_all(TableName::unqualified("usuarios")).into()),
     )
     .unwrap_err();
     assert_eq!(err.code(), "42P01");
@@ -239,7 +242,7 @@ fn not_null_gera_23502_e_insert_e_atomico() {
     let vazio = execute(
         &mut db,
         &mut s,
-        Statement::Select(select_all(TableName::unqualified("usuarios"))),
+        Statement::Select(select_all(TableName::unqualified("usuarios")).into()),
     )
     .unwrap();
     assert!(vazio.rows.is_empty(), "nenhuma linha deve ser inserida");
@@ -289,7 +292,7 @@ fn insert_com_lista_de_colunas_preenche_null() {
     let r = execute(
         &mut db,
         &mut s,
-        Statement::Select(select_all(TableName::unqualified("usuarios"))),
+        Statement::Select(select_all(TableName::unqualified("usuarios")).into()),
     )
     .unwrap();
     assert_eq!(r.rows, vec![vec![Value::Int4(7), Value::Null, Value::Null]]);
@@ -309,23 +312,26 @@ fn where_com_null_nao_retorna_linhas() {
     let r = execute(
         &mut db,
         &mut s,
-        Statement::Select(Select {
-            from_alias: None,
-            joins: Vec::new(),
-            group_by: Vec::new(),
-            having: None,
-            distinct: None,
-            from: Some(TableName::unqualified("usuarios")),
-            projection: vec![SelectItem::Wildcard],
-            filter: Some(Expr::Compare {
-                op: CmpOp::Eq,
-                left: Box::new(Expr::Column("nome".into())),
-                right: Box::new(Expr::Literal(Value::Null)),
-            }),
-            order_by: vec![],
-            limit: None,
-            offset: None,
-        }),
+        Statement::Select(
+            Select {
+                from_alias: None,
+                joins: Vec::new(),
+                group_by: Vec::new(),
+                having: None,
+                distinct: None,
+                from: Some(TableName::unqualified("usuarios")),
+                projection: vec![SelectItem::Wildcard],
+                filter: Some(Expr::Compare {
+                    op: CmpOp::Eq,
+                    left: Box::new(Expr::Column("nome".into())),
+                    right: Box::new(Expr::Literal(Value::Null)),
+                }),
+                order_by: vec![],
+                limit: None,
+                offset: None,
+            }
+            .into(),
+        ),
     )
     .unwrap();
     assert!(r.rows.is_empty());
@@ -350,25 +356,28 @@ fn order_by_coloca_null_por_ultimo_em_asc_e_primeiro_em_desc() {
         let r = execute(
             &mut db,
             &mut s,
-            Statement::Select(Select {
-                from_alias: None,
-                joins: Vec::new(),
-                group_by: Vec::new(),
-                having: None,
-                distinct: None,
-                from: Some(TableName::unqualified("usuarios")),
-                projection: vec![SelectItem::Expr {
-                    expr: Expr::Column("id".into()),
-                    alias: None,
-                }],
-                filter: None,
-                order_by: vec![OrderBy {
-                    expr: Expr::Column("nome".into()),
-                    desc,
-                }],
-                limit: None,
-                offset: None,
-            }),
+            Statement::Select(
+                Select {
+                    from_alias: None,
+                    joins: Vec::new(),
+                    group_by: Vec::new(),
+                    having: None,
+                    distinct: None,
+                    from: Some(TableName::unqualified("usuarios")),
+                    projection: vec![SelectItem::Expr {
+                        expr: Expr::Column("id".into()),
+                        alias: None,
+                    }],
+                    filter: None,
+                    order_by: vec![OrderBy {
+                        expr: Expr::Column("nome".into()),
+                        desc,
+                    }],
+                    limit: None,
+                    offset: None,
+                }
+                .into(),
+            ),
         )
         .unwrap();
         r.rows
@@ -398,22 +407,25 @@ fn limit_e_offset_janelam_o_resultado() {
     let r = execute(
         &mut db,
         &mut s,
-        Statement::Select(Select {
-            from_alias: None,
-            joins: Vec::new(),
-            group_by: Vec::new(),
-            having: None,
-            distinct: None,
-            from: Some(TableName::unqualified("usuarios")),
-            projection: vec![SelectItem::Expr {
-                expr: Expr::Column("id".into()),
-                alias: None,
-            }],
-            filter: None,
-            order_by: vec![],
-            limit: Some(Expr::Literal(Value::Int4(2))),
-            offset: Some(Expr::Literal(Value::Int4(1))),
-        }),
+        Statement::Select(
+            Select {
+                from_alias: None,
+                joins: Vec::new(),
+                group_by: Vec::new(),
+                having: None,
+                distinct: None,
+                from: Some(TableName::unqualified("usuarios")),
+                projection: vec![SelectItem::Expr {
+                    expr: Expr::Column("id".into()),
+                    alias: None,
+                }],
+                filter: None,
+                order_by: vec![],
+                limit: Some(Expr::Literal(Value::Int4(2))),
+                offset: Some(Expr::Literal(Value::Int4(1))),
+            }
+            .into(),
+        ),
     )
     .unwrap();
     assert_eq!(r.rows, vec![vec![Value::Int4(2)], vec![Value::Int4(3)]]);
@@ -426,22 +438,25 @@ fn select_sem_from_avalia_expressao() {
     let r = execute(
         &mut db,
         &mut s,
-        Statement::Select(Select {
-            from_alias: None,
-            joins: Vec::new(),
-            group_by: Vec::new(),
-            having: None,
-            distinct: None,
-            from: None,
-            projection: vec![SelectItem::Expr {
-                expr: Expr::Literal(Value::Int4(1)),
-                alias: Some("um".into()),
-            }],
-            filter: None,
-            order_by: vec![],
-            limit: None,
-            offset: None,
-        }),
+        Statement::Select(
+            Select {
+                from_alias: None,
+                joins: Vec::new(),
+                group_by: Vec::new(),
+                having: None,
+                distinct: None,
+                from: None,
+                projection: vec![SelectItem::Expr {
+                    expr: Expr::Literal(Value::Int4(1)),
+                    alias: Some("um".into()),
+                }],
+                filter: None,
+                order_by: vec![],
+                limit: None,
+                offset: None,
+            }
+            .into(),
+        ),
     )
     .unwrap();
     assert_eq!(r.columns[0].name, "um");
@@ -456,22 +471,25 @@ fn coluna_inexistente_gera_42703() {
     let err = execute(
         &mut db,
         &mut s,
-        Statement::Select(Select {
-            from_alias: None,
-            joins: Vec::new(),
-            group_by: Vec::new(),
-            having: None,
-            distinct: None,
-            from: Some(TableName::unqualified("usuarios")),
-            projection: vec![SelectItem::Expr {
-                expr: Expr::Column("nao_existe".into()),
-                alias: None,
-            }],
-            filter: None,
-            order_by: vec![],
-            limit: None,
-            offset: None,
-        }),
+        Statement::Select(
+            Select {
+                from_alias: None,
+                joins: Vec::new(),
+                group_by: Vec::new(),
+                having: None,
+                distinct: None,
+                from: Some(TableName::unqualified("usuarios")),
+                projection: vec![SelectItem::Expr {
+                    expr: Expr::Column("nao_existe".into()),
+                    alias: None,
+                }],
+                filter: None,
+                order_by: vec![],
+                limit: None,
+                offset: None,
+            }
+            .into(),
+        ),
     )
     .unwrap_err();
     assert_eq!(err.code(), "42703");
@@ -490,7 +508,7 @@ fn cem_mil_linhas_voltam_em_ordem_de_insercao() {
     let r = execute(
         &mut db,
         &mut s,
-        Statement::Select(select_all(TableName::unqualified("usuarios"))),
+        Statement::Select(select_all(TableName::unqualified("usuarios")).into()),
     )
     .unwrap();
     assert_eq!(r.rows.len(), 100_000);
@@ -542,7 +560,7 @@ fn contar(db: &mut Database, s: &mut Session, nome: &str) -> usize {
     execute(
         db,
         s,
-        Statement::Select(select_all(TableName::unqualified(nome))),
+        Statement::Select(select_all(TableName::unqualified(nome)).into()),
     )
     .unwrap()
     .rows
@@ -711,7 +729,7 @@ fn filtrar(
 ) -> Result<Vec<Vec<Value>>, &'static str> {
     let mut select = select_all(TableName::unqualified(tabela));
     select.filter = Some(filtro);
-    execute(db, s, Statement::Select(select))
+    execute(db, s, Statement::Select(select.into()))
         .map(|r| r.rows)
         .map_err(|e| e.code())
 }

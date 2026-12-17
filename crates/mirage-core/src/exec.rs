@@ -201,7 +201,7 @@ fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<Quer
                 &columns,
                 unique,
                 if_not_exists,
-                predicate,
+                predicate.map(|p| *p),
             )?;
             Ok(command("CREATE INDEX"))
         }
@@ -1444,6 +1444,7 @@ fn check_expr(expr: &Expr, table: Option<&Table>) -> Result<Option<DataType>> {
             }
             Some(DataType::Bool)
         }
+        Expr::Call { name, args } => check_call(name, args, table)?,
         Expr::Coalesce(args) => {
             let mut tipo: Option<DataType> = None;
             for a in args {
@@ -1498,6 +1499,11 @@ fn static_type(e: &Expr, cols: &[Column]) -> Option<DataType> {
             .iter()
             .filter_map(|a| static_type(a, cols))
             .reduce(|a, b| common_type(a, b).unwrap_or(a)),
+        Expr::Call { name, args } => match (&**name, args.get(1)) {
+            ("date_part", _) => Some(DataType::Float8),
+            ("date_trunc", Some(a)) => static_type(a, cols),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -1606,6 +1612,75 @@ fn check_aggregate(
     }
 }
 
+/// Tipo de uma chamada de função escalar (`date_part`, `date_trunc`), conferido antes da execução.
+fn check_call(name: &str, args: &[Expr], table: Option<&Table>) -> Result<Option<DataType>> {
+    let tipos = args
+        .iter()
+        .map(|a| check_expr(a, table))
+        .collect::<Result<Vec<_>>>()?;
+    let texto = |t: &Option<DataType>| matches!(t, None | Some(DataType::Text));
+    let data = |t: &Option<DataType>| {
+        matches!(t, None | Some(DataType::Timestamp | DataType::TimestampTz))
+    };
+    match (name, tipos.as_slice()) {
+        ("date_part", [f, d]) if texto(f) && data(d) => Ok(Some(DataType::Float8)),
+        ("date_trunc", [f, d]) if texto(f) && data(d) => Ok(*d),
+        _ => {
+            let lista: Vec<&str> = tipos.iter().map(|t| type_label(*t)).collect();
+            Err(Error::new(
+                sqlstate::UNDEFINED_FUNCTION,
+                format!("function {name}({}) does not exist", lista.join(", ")),
+            ))
+        }
+    }
+}
+
+/// `date_part` e `date_trunc` sobre um valor. NULL em qualquer argumento dá NULL.
+fn chamada_de_data(name: &str, vals: &[Value]) -> Result<Value> {
+    let indefinida = || {
+        Error::new(
+            sqlstate::UNDEFINED_FUNCTION,
+            format!("function {name} does not exist"),
+        )
+    };
+    let [campo, origem] = vals else {
+        return Err(indefinida());
+    };
+    if campo.is_null() || origem.is_null() {
+        return Ok(Value::Null);
+    }
+    let Value::Text(unidade) = campo else {
+        return Err(indefinida());
+    };
+    let unidade = unidade.to_ascii_lowercase();
+    let (us, tipo, com_fuso) = match origem {
+        Value::Timestamp(us) => (*us, "timestamp without time zone", false),
+        Value::TimestampTz(us) => (*us, "timestamp with time zone", true),
+        _ => return Err(indefinida()),
+    };
+    let nao_reconhecida = || {
+        Error::new(
+            sqlstate::INVALID_PARAMETER_VALUE,
+            format!("unit \"{unidade}\" not recognized for type {tipo}"),
+        )
+    };
+    match name {
+        "date_part" => crate::datetime::parte(&unidade, us)
+            .map(Value::Float8)
+            .ok_or_else(nao_reconhecida),
+        "date_trunc" => crate::datetime::truncar(&unidade, us)
+            .map(|v| {
+                if com_fuso {
+                    Value::TimestampTz(v)
+                } else {
+                    Value::Timestamp(v)
+                }
+            })
+            .ok_or_else(nao_reconhecida),
+        _ => Err(indefinida()),
+    }
+}
+
 fn undefined_aggregate(func: AggFunc, ty: DataType) -> Error {
     Error::new(
         sqlstate::UNDEFINED_FUNCTION,
@@ -1625,6 +1700,7 @@ pub(crate) fn any_node(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
         Expr::Aggregate { arg: Some(a), .. } => any_node(a, pred),
         Expr::Like { expr, pattern, .. } => any_node(expr, pred) || any_node(pattern, pred),
         Expr::Coalesce(xs) => xs.iter().any(|x| any_node(x, pred)),
+        Expr::Call { args, .. } => args.iter().any(|x| any_node(x, pred)),
         Expr::Arith { left, right, .. } => any_node(left, pred) || any_node(right, pred),
         Expr::Column(_)
         | Expr::Literal(_)
@@ -2099,6 +2175,7 @@ fn projection_of(
                     (None, Expr::Column(c)) => c.rsplit('.').next().unwrap_or(c).to_owned(),
                     (None, Expr::Aggregate { func, .. }) => func.name().to_owned(),
                     (None, Expr::Coalesce(_)) => "coalesce".to_owned(),
+                    (None, Expr::Call { name, .. }) => name.to_string(),
                     (None, _) => "?column?".to_owned(),
                 };
                 metas.push(ColumnMeta {
@@ -2179,6 +2256,13 @@ pub(crate) fn eval(expr: &Expr, row: &[Value], cols: &[Column]) -> Result<Value>
                 }
                 _ => return Err(undefined_like(DataType::Int4)),
             }
+        }
+        Expr::Call { name, args } => {
+            let vals = args
+                .iter()
+                .map(|a| eval(a, row, cols))
+                .collect::<Result<Vec<_>>>()?;
+            chamada_de_data(name, &vals)?
         }
         Expr::Coalesce(args) => {
             // O tipo do resultado vem das colunas, para que um NULL não mude o tipo do valor.

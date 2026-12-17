@@ -29,19 +29,22 @@ mod params {
     }
 
     fn select(filter: Option<Expr>, projection: Vec<SelectItem>) -> Statement {
-        Statement::Select(Select {
-            from_alias: None,
-            joins: Vec::new(),
-            group_by: Vec::new(),
-            having: None,
-            distinct: None,
-            from: Some(TableName::unqualified("t")),
-            projection,
-            filter,
-            order_by: vec![],
-            limit: None,
-            offset: None,
-        })
+        Statement::Select(
+            Select {
+                from_alias: None,
+                joins: Vec::new(),
+                group_by: Vec::new(),
+                having: None,
+                distinct: None,
+                from: Some(TableName::unqualified("t")),
+                projection,
+                filter,
+                order_by: vec![],
+                limit: None,
+                offset: None,
+            }
+            .into(),
+        )
     }
 
     fn param(n: usize) -> Expr {
@@ -81,19 +84,22 @@ mod params {
     #[test]
     fn params_limit_e_int8() {
         let (db, s) = setup();
-        let stmt = Statement::Select(Select {
-            from_alias: None,
-            joins: Vec::new(),
-            group_by: Vec::new(),
-            having: None,
-            distinct: None,
-            from: Some(TableName::unqualified("t")),
-            projection: vec![SelectItem::Wildcard],
-            filter: None,
-            order_by: vec![],
-            limit: Some(param(1)),
-            offset: None,
-        });
+        let stmt = Statement::Select(
+            Select {
+                from_alias: None,
+                joins: Vec::new(),
+                group_by: Vec::new(),
+                having: None,
+                distinct: None,
+                from: Some(TableName::unqualified("t")),
+                projection: vec![SelectItem::Wildcard],
+                filter: None,
+                order_by: vec![],
+                limit: Some(param(1)),
+                offset: None,
+            }
+            .into(),
+        );
         assert_eq!(
             prepare(&db, &s, stmt, &[]).unwrap().param_types,
             vec![DataType::Int8]
@@ -286,23 +292,26 @@ mod params {
             },
         )
         .unwrap();
-        let stmt = Statement::Select(Select {
-            from_alias: None,
-            joins: Vec::new(),
-            group_by: Vec::new(),
-            having: None,
-            distinct: None,
-            from: Some(TableName::unqualified("pk_t")),
-            projection: vec![SelectItem::Wildcard],
-            filter: Some(Expr::Compare {
-                op: CmpOp::Eq,
-                left: Box::new(Expr::Column("id".into())),
-                right: Box::new(param(1)),
-            }),
-            order_by: vec![],
-            limit: None,
-            offset: None,
-        });
+        let stmt = Statement::Select(
+            Select {
+                from_alias: None,
+                joins: Vec::new(),
+                group_by: Vec::new(),
+                having: None,
+                distinct: None,
+                from: Some(TableName::unqualified("pk_t")),
+                projection: vec![SelectItem::Wildcard],
+                filter: Some(Expr::Compare {
+                    op: CmpOp::Eq,
+                    left: Box::new(Expr::Column("id".into())),
+                    right: Box::new(param(1)),
+                }),
+                order_by: vec![],
+                limit: None,
+                offset: None,
+            }
+            .into(),
+        );
         let p = prepare(&db, &s, stmt, &[]).unwrap();
         let bound = bind(&p, vec![Value::Int4(2)]).unwrap();
         let r = execute(&mut db, &mut s, bound).unwrap();
