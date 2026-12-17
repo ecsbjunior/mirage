@@ -334,7 +334,8 @@ fn resolve_functions(mut stmt: Statement, db: &Database, session: &Session) -> R
 fn session_function(name: &str, db: &Database, session: &Session) -> Result<Value> {
     match name {
         "version" => Ok(Value::Text(format!(
-            "PostgreSQL {SERVER_VERSION} (mirage 0.1.0) on x86_64-pc-linux-gnu, 64-bit"
+            "PostgreSQL {SERVER_VERSION} (mirage {}) on x86_64-pc-linux-gnu, 64-bit",
+            env!("CARGO_PKG_VERSION")
         ))),
         "current_schema" => Ok(session
             .search_path()
