@@ -5,6 +5,7 @@ use crate::catalog::{
     ChaveEstrangeira, Column, ColumnDefault, Database, Table, TableName, agora_para, mesma_chave,
     violacao_insercao, violacao_restricao,
 };
+use crate::derivada;
 use crate::error::{Error, Result, sqlstate};
 use crate::group;
 use crate::index::{IndexKey, Probe};
@@ -106,8 +107,22 @@ fn commit(db: &mut Database, session: &mut Session) -> Result<QueryResult> {
     Ok(command("COMMIT"))
 }
 
-/// Executa um comando sobre `db` (o banco da transação, ou o compartilhado).
+/// Executa um comando sobre `db` (o banco da transação, ou o compartilhado). As tabelas
+/// derivadas do comando somem ao fim dele.
 fn run(db: &mut Database, session: &mut Session, stmt: Statement) -> Result<QueryResult> {
+    let resultado = executar(db, session, stmt);
+    db.limpar_derivadas();
+    resultado
+}
+
+/// Materializa as derivadas e executa o comando. Sem limpar o registro: as derivadas também
+/// passam por aqui, e o comando de fora ainda precisa das tabelas que já foram calculadas.
+pub(crate) fn executar(
+    db: &mut Database,
+    session: &mut Session,
+    mut stmt: Statement,
+) -> Result<QueryResult> {
+    derivada::materializar_stmt(&mut stmt, db, session)?;
     let stmt = preparar(stmt, db, session)?;
     match stmt {
         Statement::SetGuc { name, value } => {
@@ -309,6 +324,14 @@ fn undefined_function(name: &str) -> Error {
 /// como no `Describe` do Postgres.
 pub fn describe(db: &Database, session: &Session, stmt: &Statement) -> Result<Vec<ColumnMeta>> {
     let db = session.visible(db);
+    if derivada::precisa_materializar(stmt) {
+        // As colunas de uma derivada só existem depois de calculá-la: descreve-se numa cópia.
+        let mut copia = db.clone();
+        let mut sessao = session.clone();
+        let mut materializado = stmt.clone();
+        derivada::materializar_stmt(&mut materializado, &mut copia, &mut sessao)?;
+        return describe(&copia, &sessao, &materializado);
+    }
     match stmt {
         Statement::Select(select) if !select.joins.is_empty() => {
             let (resolvida, juncao) = join::resolver_consulta(select, db, session)?;

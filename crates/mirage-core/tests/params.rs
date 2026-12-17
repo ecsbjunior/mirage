@@ -32,6 +32,7 @@ mod params {
         Statement::Select(
             Select {
                 from_alias: None,
+                from_sub: None,
                 joins: Vec::new(),
                 group_by: Vec::new(),
                 having: None,
@@ -87,6 +88,7 @@ mod params {
         let stmt = Statement::Select(
             Select {
                 from_alias: None,
+                from_sub: None,
                 joins: Vec::new(),
                 group_by: Vec::new(),
                 having: None,
@@ -295,6 +297,7 @@ mod params {
         let stmt = Statement::Select(
             Select {
                 from_alias: None,
+                from_sub: None,
                 joins: Vec::new(),
                 group_by: Vec::new(),
                 having: None,

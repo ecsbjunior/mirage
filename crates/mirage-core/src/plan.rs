@@ -156,6 +156,16 @@ pub struct Join {
     pub table: TableName,
     pub alias: Option<String>,
     pub on: Option<Expr>,
+    /// Tabela derivada (`JOIN (SELECT ...) AS x`). Antes da execução, vira uma tabela registrada
+    /// e `table` aponta para ela.
+    pub sub: Option<Box<Consulta>>,
+}
+
+/// Consulta que alimenta uma tabela derivada: um SELECT, ou um `UNION ALL` de SELECTs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Consulta {
+    Select(Box<Select>),
+    UniaoTodos(Vec<Select>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +179,8 @@ pub struct Select {
     pub from: Option<TableName>,
     /// Alias da tabela do FROM. Sem JOIN, o alias some na tradução (`normalizar_alias`).
     pub from_alias: Option<String>,
+    /// `FROM (SELECT ...) AS x`. Com esta origem, `from` fica vazio até a materialização.
+    pub from_sub: Option<Box<Consulta>>,
     /// Tabelas juntadas depois do FROM, em ordem. Vazio em consulta de tabela única.
     pub joins: Vec<Join>,
     /// Expressões do GROUP BY. Vazio quando não há agrupamento.

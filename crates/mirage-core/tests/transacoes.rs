@@ -51,6 +51,7 @@ fn ids(db: &mut Database, s: &mut Session) -> Result<Vec<i32>, &'static str> {
         Statement::Select(
             Select {
                 from_alias: None,
+                from_sub: None,
                 joins: Vec::new(),
                 group_by: Vec::new(),
                 having: None,

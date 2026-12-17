@@ -4,6 +4,8 @@
 //! lista explícita de colunas. Depois disso, o resto do executor só enxerga nomes canônicos,
 //! numa tabela virtual (`Juncao::vista`) cujas colunas são as das fontes em ordem.
 
+use std::borrow::Cow;
+
 use crate::catalog::{Column, Database, Table, TableName};
 use crate::error::{Error, Result, sqlstate};
 use crate::exec::{eval, passes};
@@ -33,6 +35,20 @@ pub(crate) fn resolver_consulta(
     db: &Database,
     session: &Session,
 ) -> Result<(Select, Juncao)> {
+    resolver_consulta_com(
+        select,
+        &|n| db.table_to_read(n, session.search_path(), session.database()),
+        session,
+    )
+}
+
+/// Igual a `resolver_consulta`, com as tabelas vindas de `busca`. O inferidor de parâmetros usa
+/// isso para enxergar as tabelas derivadas antes de elas serem calculadas.
+pub(crate) fn resolver_consulta_com<'a>(
+    select: &Select,
+    busca: &dyn Fn(&TableName) -> Result<Cow<'a, Table>>,
+    _session: &Session,
+) -> Result<(Select, Juncao)> {
     let base = select
         .from
         .clone()
@@ -49,7 +65,7 @@ pub(crate) fn resolver_consulta(
     let mut fontes: Vec<Fonte> = Vec::new();
     let mut colunas_vista: Vec<Column> = Vec::new();
     for (name, alias) in entradas {
-        let t = db.table_to_read(&name, session.search_path(), session.database())?;
+        let t = busca(&name)?;
         let alias = alias.unwrap_or_else(|| name.name.clone());
         if fontes.iter().any(|f| f.alias == alias) {
             return Err(Error::new(

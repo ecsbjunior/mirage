@@ -92,6 +92,7 @@ fn update_com_bind_coage_o_valor_para_o_tipo_da_coluna() {
     let sel = Statement::Select(
         mirage_core::Select {
             from_alias: None,
+            from_sub: None,
             joins: Vec::new(),
             group_by: Vec::new(),
             having: None,

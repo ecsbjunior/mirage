@@ -4,13 +4,15 @@
 //! regra é: tipo declarado; coluna alvo do `INSERT`; o outro lado de uma comparação;
 //! `int8` em `LIMIT`/`OFFSET`; `bool` em `NOT`/`AND`/`OR`; senão `text`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use crate::catalog::{Database, Table};
+use crate::catalog::{Database, Table, TableName};
+use crate::derivada;
 use crate::error::{Error, Result, sqlstate};
 use crate::plan::{
-    AggFunc, ConflictAction, Distinct, Expr, Select, SelectItem, Statement, for_each_expr_mut,
-    for_each_root_mut,
+    AggFunc, ConflictAction, Consulta, Distinct, Expr, Select, SelectItem, Statement,
+    for_each_expr_mut, for_each_root_mut,
 };
 use crate::session::Session;
 use crate::types::{DataType, Value};
@@ -34,14 +36,22 @@ pub fn prepare(
     let path = session.search_path();
     let mut inf = Inference::default();
 
+    // Derivadas: a inferência anda sobre a forma com tabelas de nome reservado (colunas
+    // calculadas, sem linhas). O comando preparado continua com as derivadas originais.
+    let estatica = derivada::estatica(&stmt, db, session)?;
+    let forma: &Statement = estatica.as_ref().map_or(&stmt, |e| &e.stmt);
+    let vazio = BTreeMap::new();
+    let tabelas = estatica.as_ref().map_or(&vazio, |e| &e.tabelas);
+    let busca = |n: &TableName| derivada::busca(db, tabelas, session, n);
+
     // Com RETURNING, a inferência percorre o comando interno e depois a projeção.
-    let (interno, retorno) = match &stmt {
+    let (interno, retorno) = match forma {
         Statement::Returning { stmt, items } => (stmt.as_ref(), Some(items.as_slice())),
         outro => (outro, None),
     };
     match interno {
         Statement::Select(original) => {
-            inferir_select(&mut inf, original, db, path, session)?;
+            inferir_select(&mut inf, original, &busca, session)?;
         }
         Statement::Insert {
             table: name,
@@ -105,9 +115,13 @@ pub fn prepare(
         }
     }
 
+    // As consultas das derivadas também têm parâmetros: entram na fila com as de IN.
+    if let Some(e) = &estatica {
+        inf.subs.extend(e.extras.iter().cloned());
+    }
     // Subconsultas achadas durante a inferência, cada uma com a própria tabela.
     while let Some(sub) = inf.subs.pop() {
-        inferir_select(&mut inf, &sub, db, path, session)?;
+        inferir_select(&mut inf, &sub, &busca, session)?;
     }
 
     let count = inf.max.max(declared.len());
@@ -150,7 +164,7 @@ pub fn bind(prepared: &Prepared, values: Vec<Value>) -> Result<Statement> {
         .collect::<Result<Vec<_>>>()?;
 
     let mut stmt = prepared.stmt.clone();
-    for_each_expr_mut(&mut stmt, &mut |e| substitute(e, &values));
+    substitute_stmt(&mut stmt, &values);
     Ok(stmt)
 }
 
@@ -166,13 +180,43 @@ pub(crate) fn compatible(a: DataType, b: DataType) -> bool {
     a == b || (numeric(a) && numeric(b)) || (data(a) && data(b))
 }
 
+/// Troca `$n` em todo o comando, incluindo as consultas das derivadas.
+fn substitute_stmt(stmt: &mut Statement, values: &[Value]) {
+    match stmt {
+        Statement::Select(s) => substitute_select(s, values),
+        outro => for_each_expr_mut(outro, &mut |e| substitute(e, values)),
+    }
+}
+
+fn substitute_select(s: &mut Select, values: &[Value]) {
+    if let Some(c) = &mut s.from_sub {
+        substitute_consulta(c, values);
+    }
+    for join in &mut s.joins {
+        if let Some(c) = &mut join.sub {
+            substitute_consulta(c, values);
+        }
+    }
+    for_each_root_mut(s, &mut |e| substitute(e, values));
+}
+
+fn substitute_consulta(c: &mut Consulta, values: &[Value]) {
+    match c {
+        Consulta::Select(s) => substitute_select(s, values),
+        Consulta::UniaoTodos(ramos) => {
+            for s in ramos {
+                substitute_select(s, values);
+            }
+        }
+    }
+}
+
 /// Infere os tipos dos parâmetros de uma consulta `SELECT`. As subconsultas de `IN` são
 /// anotadas em `inf.subs` e inferidas depois, cada uma com a própria tabela.
-fn inferir_select(
+fn inferir_select<'a>(
     inf: &mut Inference,
     original: &Select,
-    db: &Database,
-    path: &[String],
+    busca: &dyn Fn(&TableName) -> Result<Cow<'a, Table>>,
     session: &Session,
 ) -> Result<()> {
     // Com JOIN, a inferência anda sobre a consulta resolvida (nomes `alias.coluna`).
@@ -180,12 +224,12 @@ fn inferir_select(
     let (s, vista) = if original.joins.is_empty() {
         (original, None)
     } else {
-        let (r, juncao) = crate::join::resolver_consulta(original, db, session)?;
+        let (r, juncao) = crate::join::resolver_consulta_com(original, busca, session)?;
         resolvida = r;
         (&resolvida, Some(juncao.vista))
     };
     let origem = match &s.from {
-        Some(name) if vista.is_none() => Some(db.table_to_read(name, path, session.database())?),
+        Some(name) if vista.is_none() => Some(busca(name)?),
         _ => None,
     };
     let table = vista.as_ref().or(origem.as_deref());
@@ -353,7 +397,7 @@ fn substitute(e: &mut Expr, values: &[Value]) {
         }
         Expr::InSubquery { expr, select, .. } => {
             substitute(expr, values);
-            for_each_root_mut(select, &mut |r| substitute(r, values));
+            substitute_select(select, values);
         }
         Expr::InList { expr, list, .. } => {
             substitute(expr, values);

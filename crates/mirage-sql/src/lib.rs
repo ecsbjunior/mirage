@@ -3,8 +3,8 @@
 use mirage_core::catalog::{Column, ColumnDefault, TableName};
 use mirage_core::error::sqlstate;
 use mirage_core::plan::{
-    Acao, AggFunc, AlterOp, ArithOp, ConflictAction, Distinct, Expr, ForeignKeySpec, Join,
-    JoinKind, OnConflict, OrderBy, Select, SelectItem, Statement, UniqueSpec,
+    Acao, AggFunc, AlterOp, ArithOp, ConflictAction, Consulta, Distinct, Expr, ForeignKeySpec,
+    Join, JoinKind, OnConflict, OrderBy, Select, SelectItem, Statement, UniqueSpec,
 };
 use mirage_core::{CmpOp, DataType, Database, Error, QueryResult, Result, Session, Value};
 use sqlparser::ast::{
@@ -421,6 +421,109 @@ pub fn translate(stmt: ast::Statement) -> Result<Statement> {
     }
 }
 
+/// Traduz o SELECT de uma consulta. Antes, normaliza os qualificadores, sem entrar nas
+/// subconsultas (IN e FROM): elas têm escopo próprio.
+fn traduzir_corpo(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Result<Select> {
+    let guardadas = esconder_subconsultas(s, ordem);
+    normalizar_alias(s, ordem)?;
+    restaurar_subconsultas(s, ordem, guardadas);
+    translate_select(s.clone())
+}
+
+/// Consulta de uma derivada (`FROM (...)`): um SELECT, ou um `UNION ALL` de SELECTs.
+fn consulta_de_query(q: ast::Query) -> Result<Consulta> {
+    let ast::Query {
+        with,
+        body,
+        order_by,
+        limit_clause,
+        fetch,
+        locks,
+        for_clause,
+        ..
+    } = q;
+    if let SetExpr::SetOperation { .. } = *body {
+        if with.is_some()
+            || order_by.is_some()
+            || limit_clause.is_some()
+            || fetch.is_some()
+            || !locks.is_empty()
+            || for_clause.is_some()
+        {
+            return unsupported("WITH, ORDER BY ou LIMIT em UNION");
+        }
+        let mut ramos = Vec::new();
+        ramos_uniao(*body, &mut ramos)?;
+        return Ok(Consulta::UniaoTodos(ramos));
+    }
+    let q = ast::Query {
+        with,
+        body,
+        order_by,
+        limit_clause,
+        fetch,
+        locks,
+        for_clause,
+        settings: None,
+        format_clause: None,
+        pipe_operators: Vec::new(),
+    };
+    match translate_query(q)? {
+        Statement::Select(s) => Ok(Consulta::Select(s)),
+        _ => unsupported("subconsulta no FROM"),
+    }
+}
+
+/// Junta os ramos de um `UNION ALL` aninhado. Qualquer outro operador fica de fora.
+fn ramos_uniao(corpo: SetExpr, ramos: &mut Vec<Select>) -> Result<()> {
+    match corpo {
+        SetExpr::SetOperation {
+            op: ast::SetOperator::Union,
+            set_quantifier: ast::SetQuantifier::All,
+            left,
+            right,
+        } => {
+            ramos_uniao(*left, ramos)?;
+            ramos_uniao(*right, ramos)
+        }
+        SetExpr::Query(q) => match consulta_de_query(*q)? {
+            Consulta::Select(s) => {
+                ramos.push(*s);
+                Ok(())
+            }
+            Consulta::UniaoTodos(v) => {
+                ramos.extend(v);
+                Ok(())
+            }
+        },
+        SetExpr::Select(mut s) => {
+            ramos.push(traduzir_corpo(&mut s, &mut None)?);
+            Ok(())
+        }
+        _ => unsupported("UNION que não seja UNION ALL"),
+    }
+}
+
+/// Derivada do FROM ou de um JOIN: a consulta e o alias (`unnamed_subquery`, como no Postgres,
+/// quando não há alias).
+fn derivada_do_from(f: &TableFactor) -> Result<(Consulta, String)> {
+    let TableFactor::Derived {
+        lateral: false,
+        subquery,
+        alias,
+        ..
+    } = f
+    else {
+        return unsupported("FROM com LATERAL ou função");
+    };
+    let nome = match alias {
+        Some(a) if a.columns.is_empty() => ident_name(&a.name),
+        Some(_) => return unsupported("alias de subconsulta com lista de colunas"),
+        None => "unnamed_subquery".to_owned(),
+    };
+    Ok((consulta_de_query((**subquery).clone())?, nome))
+}
+
 fn translate_query(mut q: ast::Query) -> Result<Statement> {
     if q.with.is_some() || q.fetch.is_some() || !q.locks.is_empty() || q.for_clause.is_some() {
         return unsupported("WITH, FETCH, locks ou FOR em SELECT");
@@ -428,12 +531,7 @@ fn translate_query(mut q: ast::Query) -> Result<Statement> {
     let SetExpr::Select(mut s) = *q.body else {
         return unsupported("SELECT com UNION, VALUES ou subconsulta");
     };
-    // O normalizador de qualificadores não pode entrar nas subconsultas de IN: elas têm escopo
-    // próprio, e uma referência `tabela.coluna` a uma tabela de fora não pode virar coluna local.
-    let guardadas = esconder_subconsultas(&mut s, &mut q.order_by);
-    normalizar_alias(&mut s, &mut q.order_by)?;
-    restaurar_subconsultas(&mut s, &mut q.order_by, guardadas);
-    let select = translate_select(*s)?;
+    let select = traduzir_corpo(&mut s, &mut q.order_by)?;
 
     let order_by = match q.order_by {
         None => Vec::new(),
@@ -578,54 +676,100 @@ fn join_do_ast(j: &ast::Join) -> Result<Join> {
         J::CrossJoin(_) => (JoinKind::Inner, None),
         _ => return unsupported("tipo de JOIN não suportado (só INNER, LEFT e CROSS)"),
     };
-    let (table, alias) = tabela_do_from(&j.relation)?;
+    let (table, alias, sub) = fonte_do_from(&j.relation)?;
+    let table = table.unwrap_or_else(|| TableName {
+        schema: None,
+        name: alias.clone().unwrap_or_default(),
+    });
     Ok(Join {
         kind,
         table,
         alias,
         on,
+        sub,
     })
+}
+
+/// Fonte de um FROM ou de um JOIN: uma tabela (nome e alias), ou uma derivada (consulta e alias).
+/// Para derivada, o nome da tabela fica `None`: ela só existe depois de calculada.
+#[allow(clippy::type_complexity)]
+fn fonte_do_from(
+    f: &TableFactor,
+) -> Result<(Option<TableName>, Option<String>, Option<Box<Consulta>>)> {
+    match f {
+        TableFactor::Derived { .. } => {
+            let (consulta, alias) = derivada_do_from(f)?;
+            Ok((None, Some(alias), Some(Box::new(consulta))))
+        }
+        outro => {
+            let (name, alias) = tabela_do_from(outro)?;
+            Ok((Some(name), alias, None))
+        }
+    }
 }
 
 /// Alias de tabela num `FROM` simples (`FROM t AS x`). Sem JOIN, o único qualificador válido é
 /// o alias ou o nome da tabela: o alias sai do `FROM` e `x.coluna` vira `coluna`. Outro
 /// qualificador continua sem tradução.
-/// Troca o corpo das subconsultas de `IN` por `SELECT 1`, e devolve os originais na ordem em que
-/// o visitor passa por elas. `restaurar_subconsultas` põe de volta, na mesma ordem.
-fn esconder_subconsultas(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Vec<ast::Query> {
-    let mut guardadas = Vec::new();
-    let _ = sqlparser::ast::visit_expressions_mut(s, |x: &mut ast::Expr| {
+/// Corpos de subconsulta guardados durante a normalização: os de IN, e os das derivadas do FROM.
+struct Guardadas {
+    ins: Vec<ast::Query>,
+    derivadas: Vec<ast::Query>,
+}
+
+/// Troca por `SELECT 1` o corpo das subconsultas de IN e das derivadas do FROM, e guarda os
+/// originais. `restaurar_subconsultas` põe tudo de volta.
+fn esconder_subconsultas(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Guardadas {
+    let mut ins = Vec::new();
+    let mut esconder_in = |x: &mut ast::Expr| {
         if let ast::Expr::In {
             target: ast::InTarget::Subquery(q),
             ..
         } = x
         {
-            guardadas.push(std::mem::replace(&mut **q, marcador()));
+            ins.push(std::mem::replace(&mut **q, marcador()));
         }
         std::ops::ControlFlow::<()>::Continue(())
-    });
-    if let Some(ob) = ordem {
-        let _ = sqlparser::ast::visit_expressions_mut(ob, |x: &mut ast::Expr| {
-            if let ast::Expr::In {
-                target: ast::InTarget::Subquery(q),
-                ..
-            } = x
-            {
-                guardadas.push(std::mem::replace(&mut **q, marcador()));
-            }
-            std::ops::ControlFlow::<()>::Continue(())
-        });
+    };
+    let _ = sqlparser::ast::visit_expressions_mut(&mut *s, &mut esconder_in);
+    if let Some(ob) = ordem.as_mut() {
+        let _ = sqlparser::ast::visit_expressions_mut(ob, &mut esconder_in);
     }
-    guardadas
+    let derivadas = relacoes_derivadas(s)
+        .into_iter()
+        .map(|q| std::mem::replace(&mut **q, marcador()))
+        .collect();
+    Guardadas { ins, derivadas }
 }
 
+/// Derivadas do FROM e dos JOINs, na ordem em que aparecem.
+fn relacoes_derivadas(s: &mut ast::Select) -> Vec<&mut Box<ast::Query>> {
+    let mut out = Vec::new();
+    for t in s.from.iter_mut() {
+        if let TableFactor::Derived { subquery, .. } = &mut t.relation {
+            out.push(subquery);
+        }
+        for j in t.joins.iter_mut() {
+            if let TableFactor::Derived { subquery, .. } = &mut j.relation {
+                out.push(subquery);
+            }
+        }
+    }
+    out
+}
+
+/// Desfaz `esconder_subconsultas`. As derivadas voltam primeiro: a ordem de visita dos IN depois
+/// disso é a mesma da ida.
 fn restaurar_subconsultas(
     s: &mut ast::Select,
     ordem: &mut Option<ast::OrderBy>,
-    guardadas: Vec<ast::Query>,
+    guardadas: Guardadas,
 ) {
-    let mut restos = guardadas.into_iter();
-    let _ = sqlparser::ast::visit_expressions_mut(s, |x: &mut ast::Expr| {
+    for (q, original) in relacoes_derivadas(s).into_iter().zip(guardadas.derivadas) {
+        **q = original;
+    }
+    let mut restos = guardadas.ins.into_iter();
+    let mut restaurar_in = |x: &mut ast::Expr| {
         if let ast::Expr::In {
             target: ast::InTarget::Subquery(q),
             ..
@@ -635,19 +779,10 @@ fn restaurar_subconsultas(
             **q = original;
         }
         std::ops::ControlFlow::<()>::Continue(())
-    });
-    if let Some(ob) = ordem {
-        let _ = sqlparser::ast::visit_expressions_mut(ob, |x: &mut ast::Expr| {
-            if let ast::Expr::In {
-                target: ast::InTarget::Subquery(q),
-                ..
-            } = x
-                && let Some(original) = restos.next()
-            {
-                **q = original;
-            }
-            std::ops::ControlFlow::<()>::Continue(())
-        });
+    };
+    let _ = sqlparser::ast::visit_expressions_mut(&mut *s, &mut restaurar_in);
+    if let Some(ob) = ordem.as_mut() {
+        let _ = sqlparser::ast::visit_expressions_mut(ob, &mut restaurar_in);
     }
 }
 
@@ -686,6 +821,18 @@ fn normalizar_alias(s: &mut ast::Select, ordem: &mut Option<ast::OrderBy>) -> Re
             _ => Vec::new(),
         },
         _ => Vec::new(),
+    };
+    // Derivada no FROM sem JOIN: o alias dela é o único qualificador, e continua no plano.
+    let qualificadores = match s.from.as_slice() {
+        [t] if t.joins.is_empty() => match &t.relation {
+            TableFactor::Derived { alias, .. } => vec![
+                alias
+                    .as_ref()
+                    .map_or_else(|| "unnamed_subquery".to_owned(), |a| ident_name(&a.name)),
+            ],
+            _ => qualificadores,
+        },
+        _ => qualificadores,
     };
     if qualificadores.is_empty() {
         return Ok(());
@@ -743,16 +890,16 @@ fn translate_select(s: ast::Select) -> Result<Select> {
         )),
     };
 
-    let (from, from_alias, joins) = match s.from.as_slice() {
-        [] => (None, None, Vec::new()),
+    let (from, from_alias, from_sub, joins) = match s.from.as_slice() {
+        [] => (None, None, None, Vec::new()),
         [t] => {
-            let (name, alias) = tabela_do_from(&t.relation)?;
+            let (name, alias, sub) = fonte_do_from(&t.relation)?;
             let joins = t
                 .joins
                 .iter()
                 .map(join_do_ast)
                 .collect::<Result<Vec<_>>>()?;
-            (Some(name), alias, joins)
+            (name, alias, sub, joins)
         }
         _ => return unsupported("FROM com mais de uma tabela (JOIN)"),
     };
@@ -764,6 +911,7 @@ fn translate_select(s: ast::Select) -> Result<Select> {
     Ok(Select {
         from,
         from_alias,
+        from_sub,
         joins,
         group_by,
         having,

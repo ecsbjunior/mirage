@@ -391,6 +391,18 @@ impl Table {
         }
     }
 
+    /// Tabela derivada: colunas e linhas já calculadas, sem chave nem índice.
+    pub(crate) fn derivada(columns: Vec<Column>, rows: Vec<Vec<Value>>) -> Table {
+        Table {
+            name: String::new(),
+            columns,
+            rows,
+            pk: None,
+            indexes: Vec::new(),
+            fks: Vec::new(),
+        }
+    }
+
     pub fn column_index(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|c| c.name == name)
     }
@@ -539,7 +551,13 @@ pub struct Database {
     /// Incrementado a cada comando de escrita no banco compartilhado. `COMMIT` usa para
     /// detectar escrita concorrente.
     version: u64,
+    /// Tabelas derivadas materializadas no comando em curso (schema `DERIVADA_SCHEMA`). Somem
+    /// ao fim do comando; ver `derivada.rs`.
+    derivadas: BTreeMap<String, Table>,
 }
+
+/// Schema reservado das tabelas derivadas do comando em curso. Não aparece no catálogo.
+pub(crate) const DERIVADA_SCHEMA: &str = "$derivada";
 
 impl Database {
     /// Cria um banco com o schema `public`.
@@ -549,7 +567,25 @@ impl Database {
         Self {
             schemas,
             version: 0,
+            derivadas: BTreeMap::new(),
         }
+    }
+
+    /// Registra uma tabela derivada materializada e devolve o nome que a consulta deve usar.
+    pub(crate) fn registrar_derivada(&mut self, tabela: Table) -> TableName {
+        let nome = format!("d{}", self.derivadas.len() + 1);
+        let mut tabela = tabela;
+        tabela.name = nome.clone();
+        self.derivadas.insert(nome.clone(), tabela);
+        TableName {
+            schema: Some(DERIVADA_SCHEMA.to_owned()),
+            name: nome,
+        }
+    }
+
+    /// Descarta as tabelas derivadas do comando.
+    pub(crate) fn limpar_derivadas(&mut self) {
+        self.derivadas.clear();
     }
 
     pub fn version(&self) -> u64 {
@@ -999,6 +1035,13 @@ impl Database {
         search_path: &[String],
         database: &str,
     ) -> Result<Cow<'a, Table>> {
+        if name.schema.as_deref() == Some(DERIVADA_SCHEMA) {
+            return self
+                .derivadas
+                .get(&name.name)
+                .map(Cow::Borrowed)
+                .ok_or_else(|| Error::new(sqlstate::UNDEFINED_TABLE, "tabela derivada sumiu"));
+        }
         if name.schema.as_deref() == Some("information_schema") {
             match name.name.as_str() {
                 "tables" => return Ok(Cow::Owned(self.info_tables(database))),

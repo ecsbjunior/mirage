@@ -507,5 +507,40 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       const [{ n }] = await knex('kbig').whereIn('id', ids).count('* as n');
       assert.equal(Number(n), 2500);
     });
+
+    test('tabela derivada no FROM, em JOIN e em UNION ALL, com parâmetros', async () => {
+      await knex.schema.createTable('kder', (t) => {
+        t.integer('id').primary();
+        t.integer('valor');
+      });
+      await knex('kder').insert([
+        { id: 1, valor: 5 },
+        { id: 2, valor: 7 },
+        { id: 3, valor: 9 },
+      ]);
+      // Parâmetro dentro da derivada e outro sobre a coluna da derivada.
+      const do_from = await knex
+        .select('s.id')
+        .from(knex('kder').select('id', 'valor').where('valor', '>', 5).as('s'))
+        .where('s.valor', '<', 9)
+        .orderBy('s.id');
+      assert.deepEqual(do_from.map((r) => r.id), [2]);
+
+      const em_join = await knex('kder as a')
+        .join(knex('kder').select('id').where('id', '>', 1).as('b'), 'a.id', 'b.id')
+        .select('a.id')
+        .orderBy('a.id');
+      assert.deepEqual(em_join.map((r) => r.id), [2, 3]);
+
+      const uniao = await knex
+        .select('*')
+        .from(
+          knex
+            .unionAll([knex.select(knex.raw('1 as v')), knex.select(knex.raw('2 as v'))], true)
+            .as('latest'),
+        )
+        .orderBy('v');
+      assert.deepEqual(uniao.map((r) => Number(r.v)), [1, 2]);
+    });
   });
 }

@@ -41,6 +41,7 @@ fn text(s: &str) -> Value {
 fn select_all(from: TableName) -> Select {
     Select {
         from_alias: None,
+        from_sub: None,
         joins: Vec::new(),
         group_by: Vec::new(),
         having: None,
@@ -102,6 +103,7 @@ fn fluxo_do_criterio_de_testavel() {
         Statement::Select(
             Select {
                 from_alias: None,
+                from_sub: None,
                 joins: Vec::new(),
                 group_by: Vec::new(),
                 having: None,
@@ -315,6 +317,7 @@ fn where_com_null_nao_retorna_linhas() {
         Statement::Select(
             Select {
                 from_alias: None,
+                from_sub: None,
                 joins: Vec::new(),
                 group_by: Vec::new(),
                 having: None,
@@ -359,6 +362,7 @@ fn order_by_coloca_null_por_ultimo_em_asc_e_primeiro_em_desc() {
             Statement::Select(
                 Select {
                     from_alias: None,
+                    from_sub: None,
                     joins: Vec::new(),
                     group_by: Vec::new(),
                     having: None,
@@ -410,6 +414,7 @@ fn limit_e_offset_janelam_o_resultado() {
         Statement::Select(
             Select {
                 from_alias: None,
+                from_sub: None,
                 joins: Vec::new(),
                 group_by: Vec::new(),
                 having: None,
@@ -441,6 +446,7 @@ fn select_sem_from_avalia_expressao() {
         Statement::Select(
             Select {
                 from_alias: None,
+                from_sub: None,
                 joins: Vec::new(),
                 group_by: Vec::new(),
                 having: None,
@@ -474,6 +480,7 @@ fn coluna_inexistente_gera_42703() {
         Statement::Select(
             Select {
                 from_alias: None,
+                from_sub: None,
                 joins: Vec::new(),
                 group_by: Vec::new(),
                 having: None,
