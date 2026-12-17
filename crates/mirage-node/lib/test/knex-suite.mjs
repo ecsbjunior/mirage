@@ -540,6 +540,18 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
         .orderBy('a.id');
       assert.deepEqual(join_com_parametro.map((r) => r.id), [1, 2]);
 
+
+      const uniao = await knex
+        .select('*')
+        .from(
+          knex
+            .unionAll([knex.select(knex.raw('1 as v')), knex.select(knex.raw('2 as v'))], true)
+            .as('latest'),
+        )
+        .orderBy('v');
+      assert.deepEqual(uniao.map((r) => Number(r.v)), [1, 2]);
+    });
+
     test('updateFrom com subconsulta UNION ALL e parâmetros tipados (forma do Nimbus)', async () => {
       await knex.schema.createTable('kuf', (t) => {
         t.integer('id').primary();
@@ -604,6 +616,22 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       assert.equal(qtd, 15);
     });
 
+    test('dropColumn do knex tira a coluna e a chave que a usava', async () => {
+      await knex.schema.createTable('kdrop', (t) => {
+        t.integer('id').primary();
+        t.string('name');
+        t.integer('qtd');
+      });
+      await knex('kdrop').insert([{ id: 1, name: 'a', qtd: 7 }]);
+      await knex.schema.alterTable('kdrop', (t) => {
+        t.dropColumn('name');
+      });
+      const linhas = await knex('kdrop').select('*');
+      assert.deepEqual(linhas, [{ id: 1, qtd: 7 }]);
+      await knex('kdrop').insert({ id: 2, qtd: 8 });
+      assert.equal(Number((await knex('kdrop').count('* as n'))[0].n), 2);
+    });
+
     test('forUpdate dentro de transação lê a linha e atualiza', async () => {
       await knex.schema.createTable('kfu', (t) => {
         t.integer('id').primary();
@@ -632,17 +660,6 @@ export function registrarSuiteKnex(caminho, { criar, destruir }) {
       assert.equal(String(s), '7000000000');
       const grandes = await knex('ksum8').select('id').groupBy('id').havingRaw('sum(v) >= ?', [3000000000]).orderBy('id');
       assert.deepEqual(grandes.map((r) => r.id), [1, 2]);
-    });
-
-      const uniao = await knex
-        .select('*')
-        .from(
-          knex
-            .unionAll([knex.select(knex.raw('1 as v')), knex.select(knex.raw('2 as v'))], true)
-            .as('latest'),
-        )
-        .orderBy('v');
-      assert.deepEqual(uniao.map((r) => Number(r.v)), [1, 2]);
     });
   });
 }

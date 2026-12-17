@@ -115,7 +115,7 @@ O mirage implementa um subconjunto do PostgreSQL. Estes casos dão erro, com o S
 | `GROUP BY` com expressões, `HAVING`, `DISTINCT` e `DISTINCT ON` | `0A000` para `ROLLUP`, `CUBE`, `GROUPING SETS`, `GROUP BY ALL`, `GROUP BY` por posição ou por alias | Colunas fora de agregado e fora do `GROUP BY` dão `42803`. Com `GROUP BY` da chave primária, as outras colunas da tabela valem (como no Postgres). Dentro de JOIN, a dependência pela chave não vale ainda |
 | `JOIN ... ON` (INNER, LEFT) e `CROSS JOIN` | `0A000` para `USING`, `NATURAL`, `RIGHT`, `FULL`, FROM com vírgula e JOIN com subquery | Aceito com colunas qualificadas (`alias.coluna`) e `alias.*`. Erros de nome: `42702`, `42P01`, `42703`, `42712` |
 | `CREATE INDEX` não único | — | Catalogado, mas não acelera consultas ainda. `UNIQUE` é imposto |
-| `ALTER TABLE` além de `ADD COLUMN` e `ADD CONSTRAINT UNIQUE` | `0A000` | Sem `DROP COLUMN`, `RENAME` ou `ALTER COLUMN` |
+| `ALTER TABLE` além de `ADD COLUMN`, `ADD CONSTRAINT UNIQUE`/`FOREIGN KEY` e `DROP COLUMN` | `0A000` | Sem `RENAME` ou `ALTER COLUMN`. `DROP COLUMN` derruba índices, chaves e predicados que usam a coluna; chave de outra tabela exige `CASCADE` (`2BP01` sem ele) |
 | `DEFAULT` com `now()` numa coluna que não é de data | `42804` | Igual ao Postgres |
 | `submit` e `rowMode: 'array'` do `pg` | `0A000` (só `createKnex`) | Pelo protocolo, o `pg` de verdade é quem trata |
 | Texto inválido em coluna int4 (`'abc'`, `1.5`) | `22P02` | Igual ao Postgres |

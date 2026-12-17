@@ -345,6 +345,13 @@ pub enum AlterOp {
     AddUnique(UniqueSpec),
     /// `ADD CONSTRAINT [nome] FOREIGN KEY (...) REFERENCES ...`.
     AddForeignKey(ForeignKeySpec),
+    /// `DROP COLUMN [IF EXISTS] nome [CASCADE]`. Com `CASCADE`, as chaves estrangeiras de outras
+    /// tabelas que apontam para a coluna também caem.
+    DropColumn {
+        name: String,
+        if_exists: bool,
+        cascade: bool,
+    },
 }
 
 /// Metadado de uma coluna do resultado.

@@ -1429,7 +1429,24 @@ fn alter_ops(op: &ast::AlterTableOperation) -> Result<Vec<AlterOp>> {
                 _ => unsupported("ADD CONSTRAINT que não é UNIQUE nem FOREIGN KEY"),
             }
         }
-        _ => unsupported("ALTER TABLE com operação que não é ADD COLUMN nem ADD CONSTRAINT"),
+        O::DropColumn {
+            column_names,
+            if_exists,
+            drop_behavior,
+            ..
+        } => {
+            let [nome] = column_names.as_slice() else {
+                return unsupported("DROP COLUMN de mais de uma coluna");
+            };
+            Ok(vec![AlterOp::DropColumn {
+                name: ident_name(nome),
+                if_exists: *if_exists,
+                cascade: matches!(drop_behavior, Some(ast::DropBehavior::Cascade)),
+            }])
+        }
+        _ => unsupported(
+            "ALTER TABLE com operação que não é ADD COLUMN, ADD CONSTRAINT nem DROP COLUMN",
+        ),
     }
 }
 

@@ -1,0 +1,115 @@
+# ALTER TABLE ... DROP COLUMN: as posições se deslocam, índices e chaves que usam a coluna caem,
+# CASCADE leva as chaves de outras tabelas, IF EXISTS não erra, e ROLLBACK desfaz. Conferido contra
+# o PostgreSQL 17.
+# transacao-propria
+# limpar: dc1, dc2, dc3, dc5, dc6, dc_pai, dc_filha
+
+statement ok
+CREATE TABLE dc1 (id int4 PRIMARY KEY, a int4, b int4);
+
+statement ok
+INSERT INTO dc1 VALUES (1, 10, 100), (2, 20, 200);
+
+statement ok
+ALTER TABLE dc1 DROP COLUMN a;
+
+query I
+SELECT b FROM dc1 ORDER BY id
+----
+100
+200
+
+# A chave primária (id, antes da coluna dropada) continua valendo depois do deslocamento.
+statement error 23505
+INSERT INTO dc1 VALUES (1, 300)
+
+# Índice único que usa a coluna dropada cai junto: duplicar `b` passa a ser permitido.
+statement ok
+CREATE TABLE dc2 (id int4 PRIMARY KEY, a int4 UNIQUE, b int4);
+
+statement ok
+INSERT INTO dc2 VALUES (1, 1, 5);
+
+statement ok
+ALTER TABLE dc2 DROP COLUMN a;
+
+statement ok
+INSERT INTO dc2 VALUES (2, 5);
+
+statement ok
+INSERT INTO dc2 VALUES (3, 5);
+
+# Índice único parcial cujo predicado usa a coluna dropada também cai.
+statement ok
+CREATE TABLE dc3 (id int4 PRIMARY KEY, a int4, b int4);
+
+statement ok
+CREATE UNIQUE INDEX dc3_b ON dc3 (b) WHERE a > 0;
+
+statement ok
+ALTER TABLE dc3 DROP COLUMN a;
+
+statement ok
+INSERT INTO dc3 VALUES (1, 7), (2, 7);
+
+# Chave estrangeira de outra tabela que aponta para a coluna: sem CASCADE, 2BP01.
+statement ok
+CREATE TABLE dc_pai (id int4 PRIMARY KEY, cod int4);
+
+statement ok
+CREATE TABLE dc_filha (id int4 PRIMARY KEY, pai_id int4 REFERENCES dc_pai (id));
+
+statement error 2BP01
+ALTER TABLE dc_pai DROP COLUMN id
+
+# Com CASCADE, a chave da filha cai e a coluna também.
+statement ok
+ALTER TABLE dc_pai DROP COLUMN id CASCADE;
+
+statement ok
+INSERT INTO dc_filha VALUES (1, 999);
+
+query I
+SELECT pai_id FROM dc_filha
+----
+999
+
+# IF EXISTS: coluna que não existe não é erro.
+statement ok
+ALTER TABLE dc1 DROP COLUMN IF EXISTS nao_existe;
+
+statement error 42703
+ALTER TABLE dc1 DROP COLUMN nao_existe;
+
+# Chave primária: dropar a coluna da chave tira a chave, e linhas repetidas passam a caber.
+statement ok
+CREATE TABLE dc5 (id int4 PRIMARY KEY, x int4);
+
+statement ok
+ALTER TABLE dc5 DROP COLUMN id;
+
+statement ok
+INSERT INTO dc5 VALUES (1), (1);
+
+# Dropar a última coluna é permitido, como no PostgreSQL.
+statement ok
+CREATE TABLE dc6 (solo int4);
+
+statement ok
+ALTER TABLE dc6 DROP COLUMN solo;
+
+# Dentro de transação, ROLLBACK restaura a coluna.
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dc1 DROP COLUMN b
+
+statement ok
+ROLLBACK
+
+query I
+SELECT b FROM dc1 ORDER BY id
+----
+100
+200

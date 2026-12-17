@@ -248,6 +248,23 @@ pub struct Index {
 }
 
 impl Index {
+    /// O predicado parcial usa a coluna `nome`.
+    fn menciona_coluna(&self, nome: &str) -> bool {
+        let Some((pred, _)) = &self.pred else {
+            return false;
+        };
+        let mut copia = pred.clone();
+        let mut achou = false;
+        crate::plan::visit_mut(&mut copia, &mut |e| {
+            if let Expr::Column(c) = e
+                && c == nome
+            {
+                achou = true;
+            }
+        });
+        achou
+    }
+
     /// Chave da linha nestas colunas. `None` quando alguma coluna é NULL: NULL não repete.
     /// Também `None` quando a linha não satisfaz o predicado de um índice parcial.
     pub(crate) fn key_of(&self, row: &[Value]) -> Option<Vec<IndexKey>> {
@@ -408,6 +425,41 @@ impl Table {
     }
 
     /// Acrescenta uma coluna no fim. As linhas existentes recebem `preenchimento`.
+    /// Tira a coluna `idx`. Caem junto os índices (e o predicado parcial) que usam a coluna, a
+    /// chave primária se ela for a chave, e as chaves estrangeiras da tabela que a usam. As
+    /// posições que vêm depois são deslocadas. Como no PostgreSQL.
+    pub(crate) fn drop_column(&mut self, idx: usize) {
+        let nome = self.columns[idx].name.clone();
+        self.indexes
+            .retain(|i| !i.cols.contains(&idx) && !i.menciona_coluna(&nome));
+        for i in &mut self.indexes {
+            for c in &mut i.cols {
+                if *c > idx {
+                    *c -= 1;
+                }
+            }
+        }
+        if self.pk.as_ref().is_some_and(|pk| pk.col == idx) {
+            self.pk = None;
+        } else if let Some(pk) = &mut self.pk
+            && pk.col > idx
+        {
+            pk.col -= 1;
+        }
+        self.fks.retain(|fk| !fk.colunas.contains(&idx));
+        for fk in &mut self.fks {
+            for c in &mut fk.colunas {
+                if *c > idx {
+                    *c -= 1;
+                }
+            }
+        }
+        self.columns.remove(idx);
+        for row in &mut self.rows {
+            row.remove(idx);
+        }
+    }
+
     pub(crate) fn add_column(&mut self, column: Column, preenchimento: Value) {
         self.columns.push(column);
         for row in &mut self.rows {
@@ -738,6 +790,71 @@ impl Database {
                     let chave = validar_fk(&tabela, &spec, pai, &ps, &pt)?;
                     verificar_linhas(&tabela, &chave, pai)?;
                     tabela.fks.push(chave);
+                }
+                AlterOp::DropColumn {
+                    name: nome_coluna,
+                    if_exists,
+                    cascade,
+                } => {
+                    let Some(idx) = tabela.column_index(&nome_coluna) else {
+                        if if_exists {
+                            continue;
+                        }
+                        return Err(Error::new(
+                            sqlstate::UNDEFINED_COLUMN,
+                            format!(
+                                "column \"{nome_coluna}\" of relation \"{}\" does not exist",
+                                name.display()
+                            ),
+                        ));
+                    };
+                    // Chaves estrangeiras que apontam para a coluna: as de outras tabelas, e as da
+                    // própria tabela (auto-referência). Sem CASCADE, a operação para.
+                    let aponta = |fk: &ChaveEstrangeira| {
+                        fk.pai_schema == schema
+                            && fk.pai_tabela == table
+                            && fk.colunas_pai.contains(&idx)
+                    };
+                    let mut externas: Vec<(String, String, usize)> = Vec::new();
+                    for (s, sc) in &self.schemas {
+                        for (t, tb) in &sc.tables {
+                            if s == &schema && t == &table {
+                                continue;
+                            }
+                            for (i, fk) in tb.fks.iter().enumerate() {
+                                if aponta(fk) {
+                                    externas.push((s.clone(), t.clone(), i));
+                                }
+                            }
+                        }
+                    }
+                    let proprias = tabela
+                        .fks
+                        .iter()
+                        .any(|fk| aponta(fk) && !fk.colunas.contains(&idx));
+                    if (!externas.is_empty() || proprias) && !cascade {
+                        return Err(Error::new(
+                            sqlstate::DEPENDENT_OBJECTS_STILL_EXIST,
+                            format!(
+                                "cannot drop column {nome_coluna} of table {} because other objects depend on it",
+                                name.display()
+                            ),
+                        ));
+                    }
+                    // Sai o que depende da coluna: as chaves de outras tabelas (do último índice
+                    // para o primeiro, para não deslocar os próximos) e a auto-referência.
+                    externas.sort_by_key(|e| std::cmp::Reverse(e.2));
+                    for (s, t, i) in externas {
+                        if let Some(tb) = self
+                            .schemas
+                            .get_mut(&s)
+                            .and_then(|sc| sc.tables.get_mut(&t))
+                        {
+                            tb.fks.remove(i);
+                        }
+                    }
+                    tabela.fks.retain(|fk| !aponta(fk));
+                    tabela.drop_column(idx);
                 }
                 AlterOp::AddColumn {
                     mut column,
