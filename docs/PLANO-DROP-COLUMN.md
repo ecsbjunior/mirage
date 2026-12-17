@@ -17,6 +17,7 @@ column name`, e o `down` de uma migração depende disso. Antes, era `0A000`.
 - `IF EXISTS` com coluna inexistente não é erro (no PG, é um NOTICE). Sem `IF EXISTS`, `42703`.
 - Dropar a última coluna é permitido, e a tabela fica sem colunas.
 - Dentro de transação, `ROLLBACK` restaura a coluna (a operação roda numa cópia da tabela).
+- Cada `ALTER` com várias operações é atômica (ver abaixo).
 
 ## Onde está
 
@@ -30,8 +31,27 @@ column name`, e o `down` de uma migração depende disso. Antes, era `0A000`.
   `transacao-propria`.
 - `crates/mirage-node/lib/test/knex-suite.mjs`: `dropColumn` do knex, como o Nimbus usa.
 
+## Posições que precisam ser remapeadas
+
+Cada posição guardada no catálogo se desloca quando uma coluna some antes dela:
+
+- índices: `cols` (chave do índice);
+- chave primária: `pk.col`;
+- chaves estrangeiras da própria tabela: `colunas`;
+- chaves estrangeiras que apontam para a tabela, na própria tabela (auto-referência) e nas outras
+  tabelas: `colunas_pai`. Uma chave de outra tabela que sobrevive continua apontando para a
+  posição certa (corpus 44, com a coluna dropada antes da chave);
+- snapshot das colunas do predicado parcial: é refeito com as colunas atuais, porque `key_of` lê o
+  predicado pela posição. Sem isso, o predicado sobre a última coluna lia fora do vetor.
+
+## Atomicidade
+
+Uma `ALTER TABLE` com várias operações é tudo ou nada. As mudanças nas chaves de outras tabelas
+ficam em cópias (`pendentes`) e só voltam ao catálogo no fim, junto com a tabela. Se uma operação
+falha (por exemplo, `DROP COLUMN id CASCADE, DROP COLUMN nao_existe`, com `42703`), a chave da
+outra tabela continua valendo (corpus 44, `23503` depois do erro).
+
 ## Diferença conhecida
 
-Dropar a coluna da chave primária (ou de uma chave estrangeira própria) não deixa rastro no
-catálogo além da ausência da chave, como no PG. Não há visões nem `pg_depend` no mirage, então
-dependências fora de tabelas e índices não existem para checar.
+Não há visões nem `pg_depend` no mirage, então dependências fora de tabelas e índices não existem
+para checar.

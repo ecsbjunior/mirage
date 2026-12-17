@@ -764,6 +764,38 @@ fn join_do_ast(j: &ast::Join) -> Result<Join> {
     })
 }
 
+/// Texto de um literal decimal (com ponto, sem expoente), com o sinal se houver.
+fn literal_decimal(e: &ast::Expr) -> Option<String> {
+    match e {
+        ast::Expr::Value(vws) => match &vws.value {
+            ast::Value::Number(t, _) if t.contains('.') && !t.contains(['e', 'E']) => {
+                Some(t.clone())
+            }
+            _ => None,
+        },
+        ast::Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr: inner,
+        } => literal_decimal(inner).map(|t| format!("-{t}")),
+        ast::Expr::Nested(inner) => literal_decimal(inner),
+        _ => None,
+    }
+}
+
+/// Arredonda um decimal literal para inteiro, metade para longe de zero, como o `numeric` do
+/// PostgreSQL. Só o primeiro dígito depois do ponto importa.
+fn arredonda_decimal(texto: &str) -> Option<i64> {
+    let (negativo, resto) = match texto.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, texto),
+    };
+    let (inteiro, frac) = resto.split_once('.')?;
+    let inteiro: i64 = inteiro.parse().ok()?;
+    let primeira = frac.as_bytes().first().map_or(0, |b| b.wrapping_sub(b'0'));
+    let magnitude = inteiro.checked_add(i64::from(primeira >= 5))?;
+    Some(if negativo { -magnitude } else { magnitude })
+}
+
 /// Tipo de destino de um cast. Só os tipos que o mirage tem.
 fn tipo_do_cast(t: &ast::DataType) -> Result<DataType> {
     use ast::TimezoneInfo as Tz;
@@ -1094,10 +1126,24 @@ fn expr(e: &ast::Expr) -> Result<Expr> {
             expr: inner,
             data_type,
             ..
-        } => Expr::Cast {
-            expr: Box::new(expr(inner)?),
-            ty: tipo_do_cast(data_type)?,
-        },
+        } => {
+            let ty = tipo_do_cast(data_type)?;
+            // Literal decimal é `numeric` no PostgreSQL, que arredonda metade para longe de zero
+            // (`2.5::int4` é 3). O mirage guarda o literal como float8, então arredonda aqui.
+            if let Some(texto) = literal_decimal(inner)
+                && matches!(ty, DataType::Int2 | DataType::Int4 | DataType::Int8)
+                && let Some(r) = arredonda_decimal(&texto)
+            {
+                return Ok(Expr::Cast {
+                    expr: Box::new(Expr::Literal(Value::Int8(r))),
+                    ty,
+                });
+            }
+            Expr::Cast {
+                expr: Box::new(expr(inner)?),
+                ty,
+            }
+        }
         E::In {
             expr: inner,
             target: ast::InTarget::Subquery(subquery),

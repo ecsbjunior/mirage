@@ -104,6 +104,15 @@ pub struct Table {
     fks: Vec<ChaveEstrangeira>,
 }
 
+/// Depois de tirar a coluna `idx` da tabela pai, as posições da pai que vêm depois se deslocam.
+fn remapear_pai(fk: &mut ChaveEstrangeira, idx: usize) {
+    for c in &mut fk.colunas_pai {
+        if *c > idx {
+            *c -= 1;
+        }
+    }
+}
+
 /// Chave estrangeira guardada na tabela filha. As colunas são posições; a tabela pai é
 /// guardada por nome, porque o catálogo não tem renomeação.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,8 +250,8 @@ pub struct Index {
     pub name: String,
     pub cols: Vec<usize>,
     pub unique: bool,
-    /// Predicado do índice parcial e as colunas da tabela na criação (as posições não mudam,
-    /// porque ADD COLUMN só acrescenta no fim e DROP COLUMN não existe).
+    /// Predicado do índice parcial e o snapshot das colunas da tabela, na ordem em que as linhas
+    /// as guardam. Um DROP COLUMN refaz o snapshot, porque as posições mudam.
     pred: Option<(Expr, Vec<Column>)>,
     keys: HashMap<Vec<IndexKey>, usize>,
 }
@@ -457,6 +466,14 @@ impl Table {
         self.columns.remove(idx);
         for row in &mut self.rows {
             row.remove(idx);
+        }
+        // O predicado não usa a coluna dropada (esses índices já caíram), mas lê as posições pelo
+        // snapshot: refaz o snapshot com as colunas atuais.
+        let colunas = self.columns.clone();
+        for i in &mut self.indexes {
+            if let Some((_, cols)) = &mut i.pred {
+                *cols = colunas.clone();
+            }
         }
     }
 
@@ -767,6 +784,7 @@ impl Database {
         let (schema, table) = self.locate(name, search_path)?;
         let mut ocupados = nomes_do_schema(&self.schemas[&schema]);
         let mut tabela = self.schemas[&schema].tables[&table].clone();
+        let mut pendentes: BTreeMap<(String, String), Vec<ChaveEstrangeira>> = BTreeMap::new();
         for op in ops {
             match op {
                 AlterOp::AddUnique(spec) => {
@@ -808,31 +826,37 @@ impl Database {
                             ),
                         ));
                     };
-                    // Chaves estrangeiras que apontam para a coluna: as de outras tabelas, e as da
-                    // própria tabela (auto-referência). Sem CASCADE, a operação para.
+                    // Chave que aponta para a coluna: a que usa a coluna como pai.
                     let aponta = |fk: &ChaveEstrangeira| {
                         fk.pai_schema == schema
                             && fk.pai_tabela == table
                             && fk.colunas_pai.contains(&idx)
                     };
-                    let mut externas: Vec<(String, String, usize)> = Vec::new();
+                    // Tabelas de fora que têm chave para esta. A lista de chaves delas é copiada em
+                    // `pendentes` e só volta ao catálogo no fim, então um erro no meio não deixa nada
+                    // alterado (inclusive numa ALTER com várias operações).
+                    let mut dependentes: Vec<(String, String)> = Vec::new();
+                    let mut bloqueia = false;
                     for (s, sc) in &self.schemas {
                         for (t, tb) in &sc.tables {
                             if s == &schema && t == &table {
                                 continue;
                             }
-                            for (i, fk) in tb.fks.iter().enumerate() {
-                                if aponta(fk) {
-                                    externas.push((s.clone(), t.clone(), i));
-                                }
+                            let fks = pendentes.get(&(s.clone(), t.clone())).unwrap_or(&tb.fks);
+                            if fks
+                                .iter()
+                                .any(|fk| fk.pai_schema == schema && fk.pai_tabela == table)
+                            {
+                                dependentes.push((s.clone(), t.clone()));
+                                bloqueia |= fks.iter().any(&aponta);
                             }
                         }
                     }
-                    let proprias = tabela
+                    let proprias_bloqueiam = tabela
                         .fks
                         .iter()
                         .any(|fk| aponta(fk) && !fk.colunas.contains(&idx));
-                    if (!externas.is_empty() || proprias) && !cascade {
+                    if (bloqueia || proprias_bloqueiam) && !cascade {
                         return Err(Error::new(
                             sqlstate::DEPENDENT_OBJECTS_STILL_EXIST,
                             format!(
@@ -841,19 +865,24 @@ impl Database {
                             ),
                         ));
                     }
-                    // Sai o que depende da coluna: as chaves de outras tabelas (do último índice
-                    // para o primeiro, para não deslocar os próximos) e a auto-referência.
-                    externas.sort_by_key(|e| std::cmp::Reverse(e.2));
-                    for (s, t, i) in externas {
-                        if let Some(tb) = self
-                            .schemas
-                            .get_mut(&s)
-                            .and_then(|sc| sc.tables.get_mut(&t))
-                        {
-                            tb.fks.remove(i);
+                    for chave in dependentes {
+                        let fks = pendentes
+                            .entry(chave.clone())
+                            .or_insert_with(|| self.schemas[&chave.0].tables[&chave.1].fks.clone());
+                        fks.retain(|fk| !aponta(fk));
+                        for fk in fks.iter_mut() {
+                            if fk.pai_schema == schema && fk.pai_tabela == table {
+                                remapear_pai(fk, idx);
+                            }
                         }
                     }
+                    // Auto-referência: a própria tabela também é pai.
                     tabela.fks.retain(|fk| !aponta(fk));
+                    for fk in tabela.fks.iter_mut() {
+                        if fk.pai_schema == schema && fk.pai_tabela == table {
+                            remapear_pai(fk, idx);
+                        }
+                    }
                     tabela.drop_column(idx);
                 }
                 AlterOp::AddColumn {
@@ -909,6 +938,15 @@ impl Database {
                     }
                     tabela.add_column(column, preenchimento);
                 }
+            }
+        }
+        for ((s, t), fks) in pendentes {
+            if let Some(tb) = self
+                .schemas
+                .get_mut(&s)
+                .and_then(|sc| sc.tables.get_mut(&t))
+            {
+                tb.fks = fks;
             }
         }
         self.schemas

@@ -15,10 +15,17 @@ WHERE company_id = increment.company AND product_id = increment.product
 
 ## Casts
 
-Cast explícito segue a regra do PostgreSQL, que não é a de atribuição: float vai para inteiro
-arredondando (metade para longe de zero, `2.5::int4` é `3`), e booleano vai para inteiro e volta
-(`true::int4` é `1`). Estouro dá `22003`, e texto inválido dá `22P02`. Corpus `43-cast.slt`,
-conferido contra o PG17.
+Cast explícito segue a regra do PostgreSQL, que não é a de atribuição. Booleano vai para inteiro
+e volta (`true::int4` é `1`). Estouro dá `22003`, e texto inválido dá `22P02`. Para arredondar,
+depende da origem do número:
+
+- `float8` (coluna ou expressão) arredonda metade para o par: `2.5::float8::int4` é `2`, e
+  `3.5::float8::int4` é `4`.
+- Literal decimal é `numeric` no PostgreSQL, que arredonda metade para longe de zero: `2.5::int4` é
+  `3`, e `-2.5::int4` é `-3`. O mirage guarda o literal como `float8`, então o tradutor arredonda
+  o texto do literal antes (`arredonda_decimal`).
+
+Corpus `43-cast.slt`, conferido contra o PG17.
 
 `-expr` sobre expressão vira `0 - expr`, então `-2.5::int4` é `-3`, como no PG.
 

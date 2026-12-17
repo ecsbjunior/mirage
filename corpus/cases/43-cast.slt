@@ -46,3 +46,20 @@ query I
 SELECT CAST('5' AS integer)
 ----
 5
+
+# Float (float8) arredonda metade para o par, como no PostgreSQL. Literal decimal é numeric, que
+# arredonda metade para longe de zero (acima: 2.5::int4 é 3).
+query I
+SELECT 2.5::float8::int4
+----
+2
+
+query I
+SELECT 3.5::float8::int4
+----
+4
+
+query I
+SELECT (-2.5)::float8::int4
+----
+-2

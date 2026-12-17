@@ -83,12 +83,13 @@ impl Value {
     }
 
     /// Converte o valor num cast explícito (`::` ou `CAST`). Como no PG, float vai para inteiro
-    /// arredondando (metade para longe de zero), e booleano vai para inteiro e volta. O resto
+    /// arredondando (metade para o par), e booleano vai para inteiro e volta. O resto
     /// segue a regra de atribuição de `coerce_to`.
     pub fn cast_to(self, ty: DataType) -> Result<Value> {
         match (&self, ty) {
             (Value::Float8(f), DataType::Int2 | DataType::Int4 | DataType::Int8) => {
-                let r = f.round();
+                // float8 arredonda metade para o par, como no PostgreSQL (2.5 vira 2, 3.5 vira 4).
+                let r = f.round_ties_even();
                 // Fora da faixa de bigint, ou NaN/infinito: o erro é o do tipo de destino.
                 if !r.is_finite() || r < -9.223_372_036_854_776e18 || r >= 9.223_372_036_854_776e18
                 {

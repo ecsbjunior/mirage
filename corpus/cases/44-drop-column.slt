@@ -2,7 +2,7 @@
 # CASCADE leva as chaves de outras tabelas, IF EXISTS não erra, e ROLLBACK desfaz. Conferido contra
 # o PostgreSQL 17.
 # transacao-propria
-# limpar: dc1, dc2, dc3, dc5, dc6, dc_pai, dc_filha
+# limpar: dc1, dc2, dc3, dc5, dc6, dc_pai, dc_filha, dcp, dcf, dcs, dcq, dcu, dcm_pai, dcm_fil
 
 statement ok
 CREATE TABLE dc1 (id int4 PRIMARY KEY, a int4, b int4);
@@ -97,6 +97,91 @@ CREATE TABLE dc6 (solo int4);
 
 statement ok
 ALTER TABLE dc6 DROP COLUMN solo;
+
+# Coluna dropada antes de uma chave que sobrevive: a chave de outra tabela continua apontando
+# para a coluna certa depois do deslocamento.
+statement ok
+CREATE TABLE dcp (a int4, id int4 PRIMARY KEY);
+
+statement ok
+CREATE TABLE dcf (id int4 PRIMARY KEY, pid int4 REFERENCES dcp (id));
+
+statement ok
+INSERT INTO dcp VALUES (1, 10);
+
+statement ok
+ALTER TABLE dcp DROP COLUMN a;
+
+statement ok
+INSERT INTO dcf VALUES (1, 10);
+
+statement error 23503
+INSERT INTO dcf VALUES (2, 99);
+
+statement error 23503
+DELETE FROM dcp;
+
+# Chave estrangeira auto-referente que sobrevive a um DROP COLUMN antes dela.
+statement ok
+CREATE TABLE dcs (x int4, id int4 PRIMARY KEY, pai int4 REFERENCES dcs (id));
+
+statement ok
+ALTER TABLE dcs DROP COLUMN x;
+
+statement ok
+INSERT INTO dcs VALUES (1, NULL), (2, 1);
+
+statement error 23503
+INSERT INTO dcs VALUES (3, 99);
+
+# Índice único parcial depois de dropar uma coluna antes: o predicado continua valendo.
+statement ok
+CREATE TABLE dcq (id int4 PRIMARY KEY, x int4, a int4, b int4);
+
+statement ok
+CREATE UNIQUE INDEX dcq_b ON dcq (b) WHERE a > 0;
+
+statement ok
+ALTER TABLE dcq DROP COLUMN x;
+
+statement ok
+INSERT INTO dcq VALUES (1, 0, 7), (2, 0, 7);
+
+statement error 23505
+INSERT INTO dcq VALUES (3, 1, 8), (4, 1, 8);
+
+# Predicado que usa a última coluna, com uma coluna dropada antes dele: sem leitura fora do vetor.
+statement ok
+CREATE TABLE dcu (x int4, id int4 PRIMARY KEY, k int4, b int4);
+
+statement ok
+CREATE UNIQUE INDEX dcu_k ON dcu (k) WHERE b > 0;
+
+statement ok
+ALTER TABLE dcu DROP COLUMN x;
+
+statement ok
+INSERT INTO dcu VALUES (1, 5, 0), (2, 5, 0);
+
+statement error 23505
+INSERT INTO dcu VALUES (3, 5, 1), (4, 5, 1);
+
+# ALTER com duas operações: a segunda falha, e a primeira não muda nada (a chave que sobrevive
+# continua valendo).
+statement ok
+CREATE TABLE dcm_pai (id int4 PRIMARY KEY, z int4);
+
+statement ok
+CREATE TABLE dcm_fil (id int4 PRIMARY KEY, pid int4 REFERENCES dcm_pai (id));
+
+statement ok
+INSERT INTO dcm_pai VALUES (1, 10);
+
+statement error 42703
+ALTER TABLE dcm_pai DROP COLUMN id CASCADE, DROP COLUMN nao_existe;
+
+statement error 23503
+INSERT INTO dcm_fil VALUES (9, 999);
 
 # Dentro de transação, ROLLBACK restaura a coluna.
 statement ok
